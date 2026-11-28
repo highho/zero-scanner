@@ -47,6 +47,7 @@ pub enum Tab {
     Struct,
     Heat,
     Debugger,
+    Replay,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -304,6 +305,15 @@ pub struct ZeroApp {
     /// Which rail card the scan page shows (assistant / recipes / snapshots).
     pub rail_tab: RailTab,
 
+    /// 正在录的排查记录。None = 没在录，此时所有操作都不会被记下来。
+    pub replay_current: Option<crate::replay::Recipe>,
+    /// 存过的排查记录，最新在前。
+    pub replays: Vec<crate::replay::Recipe>,
+    /// 记录卡里输入的名字。
+    pub replay_name: String,
+    /// 上一次导出/出错要说的话。
+    pub replay_note: Option<String>,
+
     pub workspace_path: String,
     pub show_hotkeys: bool,
     pub mcp: Option<mcp::Service>,
@@ -462,6 +472,10 @@ impl ZeroApp {
             snapshot_name: String::new(),
             snapshot_diff: None,
             rail_tab: RailTab::Assistant,
+            replay_current: None,
+            replays: crate::replay::load(),
+            replay_name: String::new(),
+            replay_note: None,
             workspace_path: workspace_path(),
             show_hotkeys: false,
             mcp: None,
@@ -590,6 +604,53 @@ impl ZeroApp {
                 gone: vec![0x7FF6_A1B2_C2D8],
                 added: vec![0x7FF6_A1B2_C3E0],
             });
+            // 截图里要看到一段录到一半的排查和一份存过的记录。
+            {
+                let mut live = crate::replay::Recipe::new("金币排查", "game.exe");
+                live.push(crate::replay::Step::Attach {
+                    process: "game.exe".to_string(),
+                });
+                live.push(crate::replay::Step::Scan {
+                    vtype: "i32".to_string(),
+                    scan_type: "exact".to_string(),
+                    value1: "9900".to_string(),
+                    value2: String::new(),
+                    fast: true,
+                });
+                live.push(crate::replay::Step::Scan {
+                    vtype: "i32".to_string(),
+                    scan_type: "exact".to_string(),
+                    value1: "9800".to_string(),
+                    value2: String::new(),
+                    fast: true,
+                });
+                live.push(crate::replay::Step::Add {
+                    address: 0x7FF6_A1B2_C010,
+                    desc: "扫描结果 1".to_string(),
+                });
+                app.replay_current = Some(live);
+                let mut old = crate::replay::Recipe::new("血量排查", "game.exe");
+                old.push(crate::replay::Step::Attach {
+                    process: "game.exe".to_string(),
+                });
+                old.push(crate::replay::Step::Scan {
+                    vtype: "f32".to_string(),
+                    scan_type: "decreased".to_string(),
+                    value1: String::new(),
+                    value2: String::new(),
+                    fast: false,
+                });
+                old.push(crate::replay::Step::Note {
+                    text: "被 boss 打了一下".to_string(),
+                });
+                old.push(crate::replay::Step::Patch {
+                    address: 0x7FF6_A1B2_9C40,
+                    bytes: vec![0x90, 0x90, 0x90],
+                });
+                app.replays = vec![old];
+                app.replay_note =
+                    Some("正在录「金币排查」。连上进程、扫描、加地址，都会按顺序记下来。".to_string());
+            }
             app.ptr_paths = vec![
                 pointerscan::PointerPath {
                     base: pointerscan::StaticBase {
@@ -891,6 +952,7 @@ impl ZeroApp {
             Tab::Struct => self.ui_struct(ui),
             Tab::Heat => self.ui_heat(ui),
             Tab::Debugger => self.ui_debugger(ui),
+            Tab::Replay => self.ui_replay(ui),
         }
     }
 
@@ -1045,6 +1107,12 @@ impl ZeroApp {
         }
         self.rebase_entries(&handle);
         self.sync_freeze();
+        // 录制中的排查把「连上谁」记下来。attach_handle 会在重连同一进程时
+        // 再走一次，所以只记真正的换目标。
+        if !same {
+            let name = self.process_name.clone();
+            self.note_replay(crate::replay::Step::Attach { process: name });
+        }
         self.toast(
             format!("已连接 {}（PID {}）", self.process_name, self.attached_pid.unwrap_or(0)),
             ToastKind::Success,
@@ -1154,6 +1222,7 @@ impl ZeroApp {
                 self.hit_history.clear();
                 self.selected_hit = None;
                 self.last_scan_kind = format!("首次 · {}", self.scan_type.label());
+                self.record_scan_step();
             }
             Err(e) => {
                 self.scan_phase = ScanPhase::Failed;
@@ -1203,6 +1272,7 @@ impl ZeroApp {
                 self.scan_threads = 0;
                 self.scan_bytes = 0;
                 self.last_scan_kind = format!("再次 · {}", self.scan_type.label());
+                self.record_scan_step();
             }
             Err(e) => {
                 self.scan_phase = ScanPhase::Failed;
@@ -1322,6 +1392,10 @@ impl ZeroApp {
             value_text,
             current: Some(hit.value.clone()),
             previous: None,
+        });
+        self.note_replay(crate::replay::Step::Add {
+            address: hit.address,
+            desc: format!("扫描结果 {id}"),
         });
         self.toast("已添加到地址列表。", ToastKind::Success);
     }
@@ -2198,6 +2272,122 @@ impl ZeroApp {
             Ok(()) => self.toast(format!("已删除快照「{}」", removed.name), ToastKind::Info),
             Err(e) => self.toast(e, ToastKind::Error),
         }
+    }
+
+    /// 把「这次扫描怎么搜的」记进正在录的排查。只记条件不记结果——
+    /// 结果重放一遍自然会再出现，存下来反而会和当时的现场对不上。
+    pub fn record_scan_step(&mut self) {
+        if self.replay_current.is_none() {
+            return;
+        }
+        let step = crate::replay::Step::Scan {
+            vtype: crate::scanpreset::vtype_name(self.vtype).to_string(),
+            scan_type: crate::scanpreset::scan_type_name(self.scan_type).to_string(),
+            value1: self.scan_value.trim().to_string(),
+            value2: self.scan_value2.trim().to_string(),
+            fast: self.fast,
+        };
+        self.note_replay(step);
+    }
+
+    /// 开始录一段排查。已经在录就先收好上一段——录制是单线的，
+    /// 同一时刻只可能在做一件事。
+    pub fn start_replay(&mut self) {
+        let name = if self.replay_name.trim().is_empty() {
+            format!("排查 {}", self.replays.len() + 1)
+        } else {
+            self.replay_name.trim().to_string()
+        };
+        let mut recipe = crate::replay::Recipe::new(&name, &self.process_name);
+        if !self.process_name.is_empty() {
+            recipe.push(crate::replay::Step::Attach {
+                process: self.process_name.clone(),
+            });
+        }
+        self.replay_current = Some(recipe);
+        self.replay_note = Some(format!("正在录「{name}」。连上进程、扫描、加地址，都会按顺序记下来。"));
+        self.toast(format!("开始记录排查「{name}」"), ToastKind::Success);
+    }
+
+    /// 收尾并保存。录空的时候不存——一份什么都没记的记录没有价值，
+    /// 还会把列表撑满。
+    pub fn finish_replay(&mut self) {
+        let Some(mut recipe) = self.replay_current.take() else {
+            return;
+        };
+        if recipe.steps.len() <= 1 {
+            self.replay_note = Some("这段记录里只有连接进程，没有值得回放的东西。".to_string());
+            self.toast("这段记录太短，没有保存。", ToastKind::Info);
+            return;
+        }
+        let replaced = crate::replay::upsert(&mut self.replays, recipe.clone());
+        match crate::replay::save(&self.replays) {
+            Ok(()) => {
+                let verb = if replaced { "已更新" } else { "已保存" };
+                self.replay_note = Some(format!("{verb}排查「{}」：{}", recipe.name, recipe.describe()));
+                self.toast(format!("{verb}排查「{}」", recipe.name), ToastKind::Success);
+                self.replay_name.clear();
+            }
+            Err(e) => {
+                self.replay_note = Some(format!("写不进去：{e}"));
+                self.toast(format!("保存排查记录失败：{e}"), ToastKind::Error);
+            }
+        }
+    }
+
+    /// 丢掉正在录的那一段。
+    pub fn discard_replay(&mut self) {
+        self.replay_current = None;
+        self.replay_note = Some("已放弃这段记录。".to_string());
+    }
+
+    /// 往当前记录里补一步。没在录就什么都不做。
+    pub fn note_replay(&mut self, step: crate::replay::Step) {
+        if let Some(recipe) = &mut self.replay_current {
+            recipe.push(step);
+        }
+    }
+
+    /// 把一份记录导出成 Markdown，写在用户数据目录里，并返回路径。
+    pub fn export_replay(&mut self, index: usize) -> Option<String> {
+        let Some(recipe) = self.replays.get(index).cloned() else {
+            return None;
+        };
+        let dir = crate::prefs::data_dir().join("replays");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.replay_note = Some(format!("建不了目录：{e}"));
+            self.toast(format!("导出失败：{e}"), ToastKind::Error);
+            return None;
+        }
+        let safe: String = recipe
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let path = dir.join(format!("{safe}.md"));
+        match std::fs::write(&path, recipe.render()) {
+            Ok(()) => {
+                let shown = path.display().to_string();
+                self.replay_note = Some(format!("已导出到 {shown}"));
+                self.toast("排查记录已导出", ToastKind::Success);
+                Some(shown)
+            }
+            Err(e) => {
+                self.replay_note = Some(format!("写不进去：{e}"));
+                self.toast(format!("导出失败：{e}"), ToastKind::Error);
+                None
+            }
+        }
+    }
+
+    /// 删掉一份记录。
+    pub fn delete_replay(&mut self, index: usize) {
+        if index >= self.replays.len() {
+            return;
+        }
+        let removed = self.replays.remove(index);
+        let _ = crate::replay::save(&self.replays);
+        self.replay_note = Some(format!("已删除「{}」", removed.name));
     }
 
     pub fn spawn_practice(&mut self) {
@@ -3601,6 +3791,10 @@ impl ZeroApp {
         match inj::apply(&handle, rip, &bytes, &label) {
             Ok(patch) => {
                 let n = patch.size();
+                self.note_replay(crate::replay::Step::Patch {
+                    address: rip,
+                    bytes: bytes.clone(),
+                });
                 self.inj_patches.push(patch);
                 self.toast(
                     format!("已把 {rip:X} 的 {n} 字节指令 NOP 掉，可在补丁页还原"),
@@ -3747,6 +3941,7 @@ fn tab_tag(tab: Tab) -> &'static str {
         Tab::Struct => "struct",
         Tab::Heat => "heat",
         Tab::Debugger => "debugger",
+        Tab::Replay => "replay",
     }
 }
 
@@ -3865,6 +4060,7 @@ impl eframe::App for ZeroApp {
                         | Tab::Struct
                         | Tab::Heat
                         | Tab::Debugger
+                        | Tab::Replay
                 );
                 if scroll_page {
                     egui::ScrollArea::vertical()

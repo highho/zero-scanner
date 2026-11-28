@@ -23,6 +23,7 @@ mod practice;
 mod prefs;
 mod rebase;
 mod scan;
+mod replay;
 mod scanpreset;
 mod selftest;
 mod session;
@@ -354,6 +355,7 @@ fn parse_tab(args: &[String]) -> Option<Tab> {
                 "struct" | "dissect" => Some(Tab::Struct),
                 "heat" | "map" => Some(Tab::Heat),
                 "debugger" | "breakpoint" => Some(Tab::Debugger),
+                "replay" | "log" => Some(Tab::Replay),
                 _ => Some(Tab::Scan),
             };
         }

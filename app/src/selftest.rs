@@ -564,9 +564,78 @@ pub fn run() -> bool {
             "snapshot: a name is found regardless of case and padding"
         );
     }
+    {
+        // 回放记录存的是「怎么做」，重放一遍才会得到同一批地址。
+        use crate::replay;
+        let mut recipe = replay::Recipe::new("金币排查", "game.exe");
+        recipe.push(replay::Step::Scan {
+            vtype: "i32".to_string(),
+            scan_type: "exact".to_string(),
+            value1: "9900".to_string(),
+            value2: String::new(),
+            fast: true,
+        });
+        recipe.push(replay::Step::Add {
+            address: 0x7FF6_A1B2_C010,
+            desc: "扫描结果 1".to_string(),
+        });
+        let first = recipe.steps[0].describe();
+        check!(
+            first.contains("9900") && first.contains("扫描"),
+            "replay: a scan step keeps the value it searched for ({})",
+            first
+        );
+        let second = recipe.steps[1].describe();
+        check!(
+            second.contains("7FF6A1B2C010"),
+            "replay: an add step keeps the address it added ({})",
+            second
+        );
+        // 一份记录重放一遍要能还原出同样的步骤，所以渲染出来的文档必须
+        // 把每一步都写全，不能只写个摘要。
+        let doc = recipe.render();
+        check!(
+            doc.contains("# 金币排查") && doc.contains("game.exe") && doc.contains("2. "),
+            "replay: the exported document lists every step ({})",
+            doc.lines().count()
+        );
+        // 没在录的时候任何操作都不该偷偷记进去。
+        let mut app_like = replay::Recipe::new("空的", "");
+        app_like.push(replay::Step::Note {
+            text: "只有一句话".to_string(),
+        });
+        check!(
+            app_like.steps.len() == 1 && app_like.describe() == "1 步",
+            "replay: a recipe counts only what was actually recorded ({})",
+            app_like.describe()
+        );
+        // 同名保存是原地替换，不是越存越多。
+        let mut list = Vec::new();
+        replay::upsert(&mut list, replay::Recipe::new("A", "game.exe"));
+        let replaced = replay::upsert(&mut list, replay::Recipe::new("a", "game.exe"));
+        check!(
+            replaced && list.len() == 1,
+            "replay: saving the same name replaces instead of piling up ({})",
+            list.len()
+        );
+        // 旧记录缺字段也要能读——用户升级程序不该丢掉以前的排查。
+        let old = r#"[{"name":"老记录","process":"game.exe","steps":[{"kind":"note","text":"只有一句话"}]}]"#;
+        let loaded: Vec<replay::Recipe> = serde_json::from_str(old).unwrap_or_default();
+        check!(
+            loaded.len() == 1 && loaded[0].steps.len() == 1,
+            "replay: an old record without new fields still loads ({})",
+            loaded.len()
+        );
+    }
     // Every MCP tool the docs promise must actually be declared, or an agent
         // reading the tool list cannot call it.
-        for expected in ["zero_aliases", "zero_symbols", "zero_presets", "zero_snapshots"] {
+        for expected in [
+            "zero_aliases",
+            "zero_symbols",
+            "zero_presets",
+            "zero_snapshots",
+            "zero_replay",
+        ] {
             check!(
                 names.iter().any(|n| n == expected),
                 "MCP exposes {} ({})",

@@ -344,6 +344,7 @@ impl ZeroApp {
                 self.nav_item(ui, Tab::Struct, IconKind::Structure, "结构浏览", None);
                 self.nav_item(ui, Tab::Heat, IconKind::Grid, "内存热图", None);
                 self.nav_item(ui, Tab::Debugger, IconKind::Bolt, "调试器", None);
+                self.nav_item(ui, Tab::Replay, IconKind::Grid, "排查记录", None);
                 ui.add_space(14.0);
                 theme::divider(ui);
                 ui.add_space(10.0);
@@ -492,6 +493,143 @@ impl ZeroApp {
     }
 
     /// 调试器页：谁在改这个地址。
+    pub fn ui_replay(&mut self, ui: &mut egui::Ui) {
+        heading(ui, "排查记录", "把一次排查记成步骤，下次照着走一遍，或导出成文档给别人看");
+
+        let recording = self.replay_current.is_some();
+        let steps = self
+            .replay_current
+            .as_ref()
+            .map(|r| r.steps.len())
+            .unwrap_or(0);
+
+        ui.add_space(10.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::section_label(ui, "录制");
+                ui.add_space(8.0);
+                if recording {
+                    theme::tag(ui, &format!("正在录 · {steps} 步"), theme::danger());
+                } else {
+                    theme::tag(ui, "未开始", theme::faint());
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("开始之后，连接进程、每一次扫描、往列表里加地址、打补丁，都会按顺序记下来。")
+                    .size(12.0)
+                    .color(theme::muted()),
+            );
+            ui.add_space(10.0);
+
+            let mut start = false;
+            let mut finish = false;
+            let mut discard = false;
+            ui.horizontal(|ui| {
+                if recording {
+                    if theme::gradient_button(ui, "完成并保存", 140.0, steps > 1).clicked() {
+                        finish = true;
+                    }
+                    ui.add_space(8.0);
+                    if theme::outline_button(ui, "放弃这段", true).clicked() {
+                        discard = true;
+                    }
+                } else {
+                    ui.add_sized(
+                        [300.0, 30.0],
+                        egui::TextEdit::singleline(&mut self.replay_name)
+                            .hint_text("给这次排查起个名字")
+                            .font(egui::FontId::proportional(12.5)),
+                    );
+                    ui.add_space(8.0);
+                    if theme::gradient_button(ui, "开始记录", 132.0, true).clicked() {
+                        start = true;
+                    }
+                }
+            });
+
+            if let Some(recipe) = &self.replay_current {
+                ui.add_space(12.0);
+                for (i, step) in recipe.steps.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        cell_mono(ui, 30.0, &format!("{:02}", i + 1), theme::faint());
+                        cell_label(ui, ui.available_width(), &step.describe(), false);
+                    });
+                }
+            }
+
+            if let Some(note) = &self.replay_note {
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(note)
+                        .size(12.0)
+                        .color(theme::muted()),
+                );
+            }
+
+            if start {
+                self.start_replay();
+            }
+            if finish {
+                self.finish_replay();
+            }
+            if discard {
+                self.discard_replay();
+            }
+        });
+
+        ui.add_space(12.0);
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                theme::section_label(ui, "存过的记录");
+                ui.add_space(8.0);
+                theme::tag(ui, &format!("{} 份", self.replays.len()), theme::faint());
+            });
+            ui.add_space(8.0);
+
+            if self.replays.is_empty() {
+                empty_state(
+                    ui,
+                    IconKind::Grid,
+                    "还没有存过记录",
+                    "录一次排查并保存，之后就能照着步骤重走一遍，或者导出成文档。",
+                );
+                return;
+            }
+
+            let mut export: Option<usize> = None;
+            let mut delete: Option<usize> = None;
+            let names: Vec<(usize, String, String)> = self
+                .replays
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.name.clone(), r.describe()))
+                .collect();
+            for (i, name, desc) in names {
+                ui.horizontal(|ui| {
+                    cell_label(ui, 220.0, &name, false);
+                    cell_label(ui, ui.available_width() - 130.0, &desc, true);
+                    if theme::outline_button(ui, "导出", true).clicked() {
+                        export = Some(i);
+                    }
+                    if theme::outline_button(ui, "删", true).clicked() {
+                        delete = Some(i);
+                    }
+                });
+                ui.add_space(4.0);
+            }
+
+            if let Some(i) = export {
+                self.export_replay(i);
+            }
+            if let Some(i) = delete {
+                self.delete_replay(i);
+            }
+        });
+    }
+
     pub fn ui_debugger(&mut self, ui: &mut egui::Ui) {
         heading(ui, "谁在改它？", "对地址设硬件书写断点，命中后看指令与寄存器");
 

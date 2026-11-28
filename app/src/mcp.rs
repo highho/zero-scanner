@@ -66,6 +66,9 @@ struct Engine {
     patches: Vec<inj::Patch>,
     /// 会话式调试器：zero_dbg_start 附加，zero_dbg_hits 读命中。
     dbg: Option<Arc<DebugSession>>,
+    /// 正在录的排查记录。和界面上的录制是同一套格式，存到同一个文件，
+    /// 所以 AI 录的一段人能接着看，人录的一段 AI 也能照着走。
+    replay: Option<crate::replay::Recipe>,
 }
 
 /// A background watch: its own thread keeps sampling while the agent works.
@@ -86,6 +89,14 @@ impl Engine {
             watch: None,
             patches: Vec::new(),
             dbg: None,
+            replay: None,
+        }
+    }
+
+    /// 往正在录的排查里记一步。没在录就什么都不做。
+    fn record(&mut self, step: crate::replay::Step) {
+        if let Some(recipe) = &mut self.replay {
+            recipe.push(step);
         }
     }
 
@@ -535,6 +546,17 @@ fn tool_definitions() -> Vec<Json> {
                 "required": ["action"]
             }
         }),        json!({
+            "name": "zero_replay",
+            "description": "排查记录。action=start 开始录（给个 name），之后每次 attach / 扫描 / 加地址都会按顺序记下来；action=stop 收尾并保存；action=list 列出存过的；action=show 看一份的完整步骤；action=export 导出成 Markdown 并返回路径；action=remove 删掉一份。存下来的记录和界面上「排查记录」页是同一份文件。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "start / stop / list / show / export / remove，默认 list" },
+                    "name": { "type": "string", "description": "记录名字；start 省略时按序号自动起名" }
+                },
+                "required": ["action"]
+            }
+        }),        json!({
             "name": "zero_symbols",
             "description": "列出已加载模块的导出/导入符号，或把一个地址反查成最近的导出名（module!Name+0x12）。module 省略时查所有模块的导出。",
             "inputSchema": {
@@ -650,6 +672,12 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                 }
             })?;
             crate::diag::clear_last();
+            {
+                let name = handle.name.clone();
+                if let Ok(mut guard) = engine.lock() {
+                    guard.record(crate::replay::Step::Attach { process: name });
+                }
+            }
             let summary = format!(
                 "已连接 {}（PID {}，{}，{}）",
                 handle.name,
@@ -717,6 +745,13 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
             guard.hits = done.hits;
             guard.last_kind = format!("{} {}", mode.label(), value);
             guard.feedback.clear();
+            guard.record(crate::replay::Step::Scan {
+                vtype: crate::scanpreset::vtype_name(vtype).to_string(),
+                scan_type: crate::scanpreset::scan_type_name(mode).to_string(),
+                value1: value.clone(),
+                value2: String::new(),
+                fast: false,
+            });
             let hits = guard.hits.clone();
             drop(guard);
             Ok(format!(
@@ -1015,6 +1050,10 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
             let vtype = vtype_of(args.get("vtype").and_then(|v| v.as_str()).unwrap_or("i32"));
             let mut guard = engine.lock().map_err(|_| "引擎状态不可用".to_string())?;
             guard.addresses.push((description.clone(), address, vtype));
+            guard.record(crate::replay::Step::Add {
+                address,
+                desc: description.clone(),
+            });
             Ok(format!("已添加 {address:016X}（{description}）"))
         }
         "zero_aliases" => {
@@ -1244,6 +1283,131 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     Ok(format!("已删除快照「{}」，还剩 {} 份", name.trim(), list.len()))
                 }
                 other => Err(format!("未知 action：{other}（save / list / diff / remove）")),
+            }
+        }
+        "zero_replay" => {
+            let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("list");
+            match action {
+                "start" => {
+                    let mut guard = engine.lock().map_err(|_| "引擎状态不可用".to_string())?;
+                    if let Some(old) = &guard.replay {
+                        return Err(format!(
+                            "已经在录「{}」（{} 步）。先 action=stop 收尾，或再 start 会丢掉这一段。",
+                            old.name,
+                            old.steps.len()
+                        ));
+                    }
+                    let stored = crate::replay::load();
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("排查 {}", stored.len() + 1));
+                    let process = guard
+                        .handle
+                        .as_ref()
+                        .map(|h| h.name.clone())
+                        .unwrap_or_default();
+                    let mut recipe = crate::replay::Recipe::new(&name, &process);
+                    if !process.is_empty() {
+                        recipe.push(crate::replay::Step::Attach { process });
+                    }
+                    guard.replay = Some(recipe);
+                    Ok(format!(
+                        "开始记录排查「{name}」。接下来 attach / 扫描 / 加地址都会按顺序记下来，做完调 action=stop 保存。"
+                    ))
+                }
+                "stop" => {
+                    let recipe = {
+                        let mut guard = engine.lock().map_err(|_| "引擎状态不可用".to_string())?;
+                        guard.replay.take()
+                    };
+                    let Some(recipe) = recipe else {
+                        return Err("现在没有在录的排查。先 action=start".to_string());
+                    };
+                    if recipe.steps.len() <= 1 {
+                        return Err(format!(
+                            "这段记录只有 {} 步，没什么可回放的，没有保存。",
+                            recipe.steps.len()
+                        ));
+                    }
+                    let mut list = crate::replay::load();
+                    let replaced = crate::replay::upsert(&mut list, recipe.clone());
+                    crate::replay::save(&list)?;
+                    Ok(format!(
+                        "{}排查「{}」：{}。\n查看：action=show&name={}；导出：action=export&name={}",
+                        if replaced { "已更新" } else { "已保存" },
+                        recipe.name,
+                        recipe.describe(),
+                        recipe.name,
+                        recipe.name
+                    ))
+                }
+                "list" => {
+                    let list = crate::replay::load();
+                    if list.is_empty() {
+                        return Ok("还没有排查记录。action=start&name=… 开始录一段。".to_string());
+                    }
+                    let mut text = format!("{} 份排查记录：", list.len());
+                    for (i, recipe) in list.iter().enumerate() {
+                        text.push_str(&format!("\n  {}. {} — {}", i + 1, recipe.name, recipe.describe()));
+                    }
+                    text.push_str("\n\n查看：action=show&name=…；导出：action=export&name=…");
+                    Ok(text)
+                }
+                "show" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "show 需要 name".to_string())?;
+                    let list = crate::replay::load();
+                    let recipe = crate::replay::find(&list, name).ok_or_else(|| {
+                        format!("没有叫「{name}」的排查记录。先用 action=list 看看有哪些。")
+                    })?;
+                    let mut text = String::new();
+                    for (i, step) in recipe.steps.iter().enumerate() {
+                        text.push_str(&format!("{}. {}\n", i + 1, step.describe()));
+                    }
+                    Ok(format!("「{}」（{}）\n\n{text}", recipe.name, recipe.describe()))
+                }
+                "export" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "export 需要 name".to_string())?;
+                    let list = crate::replay::load();
+                    let recipe = crate::replay::find(&list, name).ok_or_else(|| {
+                        format!("没有叫「{name}」的排查记录。先用 action=list 看看有哪些。")
+                    })?;
+                    let dir = crate::prefs::data_dir().join("replays");
+                    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                    let safe: String = recipe
+                        .name
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                        .collect();
+                    let path = dir.join(format!("{safe}.md"));
+                    std::fs::write(&path, recipe.render()).map_err(|e| e.to_string())?;
+                    Ok(format!("已导出到 {}", path.display()))
+                }
+                "remove" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "remove 需要 name".to_string())?;
+                    let mut list = crate::replay::load();
+                    let before = list.len();
+                    list.retain(|r| !r.name.eq_ignore_ascii_case(name.trim()));
+                    if list.len() == before {
+                        return Err(format!("没有叫「{name}」的排查记录"));
+                    }
+                    crate::replay::save(&list)?;
+                    Ok(format!("已删除排查记录「{}」，还剩 {} 份", name.trim(), list.len()))
+                }
+                other => Err(format!(
+                    "未知 action：{other}（start / stop / list / show / export / remove）"
+                )),
             }
         }
         "zero_symbols" => {
