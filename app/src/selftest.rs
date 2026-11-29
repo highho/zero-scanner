@@ -1019,8 +1019,11 @@ pub fn run() -> bool {
         use crate::ctable::{CtEntry, CtTable};
         use crate::trainer;
         // A table whose address is a plain hex number works against ourselves.
-        let mut cell: [u8; 8] = [0u8; 8];
-        let cell_addr = cell.as_mut_ptr() as u64;
+        // Use an isolated heap page, not a stack array: protect() changes page
+        // permissions, and on a stack page that corrupts o2 codegen.
+        let cell_addr = handle
+            .allocate(8)
+            .expect("allocate an isolated self cell page for trainer selftest");
         let table = CtTable {
             entries: vec![
                 CtEntry {
@@ -1091,6 +1094,7 @@ pub fn run() -> bool {
                 log.push_str(&format!("FAIL  trainer export: {e}\n"));
             }
         }
+        let _ = handle.free(cell_addr);
         // Values encode the way the target reads them.
         check!(
             trainer::encode_value(VType::I32, "-1").ok() == Some(vec![0xFF, 0xFF, 0xFF, 0xFF]),
