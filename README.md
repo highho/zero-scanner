@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/icon.png" width="128" alt="Zero 图标">
+
 # Zero
 
 **现代、轻量的内存工作台 —— 本机推理，不联网，不上传**
@@ -11,7 +13,7 @@
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D6?style=flat-square&logo=windows11&logoColor=white)](#下载)
 [![Rust](https://img.shields.io/badge/Rust-2021-000000?style=flat-square&logo=rust&logoColor=white)](#从源码构建)
 [![egui](https://img.shields.io/badge/egui-0.27-1f4257?style=flat-square)](#架构)
-[![Single file](https://img.shields.io/badge/单文件-6.9%20MB-2ea44f?style=flat-square)](#下载)
+[![Single file](https://img.shields.io/badge/单文件-8.1%20MB-2ea44f?style=flat-square)](#下载)
 [![Offline](https://img.shields.io/badge/推理-本机-brightgreen?style=flat-square)](#智能化闭环)
 [![License](https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square)](LICENSE)
 
