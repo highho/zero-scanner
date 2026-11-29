@@ -89,7 +89,7 @@ Zero 1.2 把界面颜色从编译期常量换成了**运行时主题引擎**：
 | --- | --- |
 | 8 套内置主题 | 深空蓝（默认）/ 霓虹赛博 / 电竞紫 / 战术绿 / 暗夜琥珀 / 极光冰蓝 / 石墨灰 / 晨曦（浅色） |
 | 主题包 | `%APPDATA%/Zero/themes/*.json`，继承内置主题再覆盖任意颜色，改完点「重新扫描」即生效 |
-| 插件预留 | `%APPDATA%/Zero/plugins/<名>/plugin.json` 声明能力；目前已实现 `theme`（插件自带主题包），其余键安全忽略 |
+| 插件 | `%APPDATA%/Zero/plugins/<名>/plugin.json` 声明能力；已实现 `theme`（主题包）、`struct_templates`（结构体模板）、`game_profiles`（游戏配置），未知键安全忽略 |
 | 命令行 | `--theme=<id>` 直接用指定主题启动；选择会记在 `%APPDATA%/Zero/prefs.json` |
 
 格式细节与示例见 [docs/themes.md](docs/themes.md) 与 [docs/plugins.md](docs/plugins.md)；仓库里带了两个可用的主题包（[themes/](themes/)）和一个演示插件（[examples/plugins/](examples/plugins/)）。失败的包只会被跳过并在设置里列出原因，不会挡住启动。
