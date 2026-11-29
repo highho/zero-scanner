@@ -305,7 +305,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 
 | 层 | 模块 | 职责 |
 | --- | --- | --- |
-| 界面 | `ui.rs` · `theme.rs` | 17 个工作区与设计系统 |
+| 界面 | `ui.rs` · `theme.rs` | 18 个工作区与设计系统 |
 | 业务 | `app.rs` | 状态、流程编排、事件分发 |
 | 引擎 | `scan` `aob` `pointerscan` `syms` `disasm` `assembler` `inj` `speed` `lua` `ctable` | 每项能力一个独立模块，互不越界 |
 | 智能 | `triage` `focus` `smart` | 证据打分、观察队列、本机建议 |
