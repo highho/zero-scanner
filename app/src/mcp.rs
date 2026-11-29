@@ -588,6 +588,11 @@ fn tool_definitions() -> Vec<Json> {
                     "clear": { "type": "boolean", "description": "读取后停止调试并清空（默认 false）" }
                 }
             }
+        }),
+        json!({
+            "name": "zero_data_dir",
+            "description": "查看数据目录落在哪里：当前模式（环境变量指定 / 便携模式 / 用户目录）、完整路径、是否便携，以及便携目录里实际有哪些数据文件。",
+            "inputSchema": { "type": "object", "properties": {} }
         })
     ]
 }
@@ -1768,6 +1773,30 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                 "开始观察 {count} 个最可能的地址（{} 分档）。现在去游戏里改数值，然后用 action=status 回来查看谁跟着动了。",
                 ranked.first().map(|c| c.score).unwrap_or(0)
             ))
+        }
+        "zero_data_dir" => {
+            let loc = crate::prefs::location();
+            let mut lines = vec![
+                format!("模式：{}", loc.mode),
+                format!("目录：{}", loc.dir.display()),
+                format!("便携：{}", if loc.portable() { "是" } else { "否" }),
+            ];
+            if let Some(root) = crate::prefs::portable_root() {
+                let mut entries: Vec<String> = std::fs::read_dir(&root)
+                    .map(|list| {
+                        list.filter_map(|entry| entry.ok())
+                            .map(|entry| entry.file_name().to_string_lossy().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                entries.sort();
+                lines.push(if entries.is_empty() {
+                    "便携目录内容：空（还没有写过设置、预设或快照）".to_string()
+                } else {
+                    format!("便携目录内容：{}", entries.join("、"))
+                });
+            }
+            Ok(lines.join("\n"))
         }
         other => Err(format!("未知工具：{other}")),
     }

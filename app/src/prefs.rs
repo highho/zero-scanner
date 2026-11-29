@@ -5,6 +5,11 @@
 //! %APPDATA%\Zero, matching where the theme packs folder lives. A preference
 //! that fails to load or save is never fatal; the app just falls back to the
 //! default.
+//!
+//! Portable mode (the --portable flag, or a zero-portable.txt next to the exe)
+//! moves that per-user folder next to the executable instead, so a copy on a
+//! USB stick carries its own settings, theme packs, presets, snapshots and
+//! replays, and leaves nothing behind in the user profile.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -42,24 +47,131 @@ impl Default for Prefs {
     }
 }
 
+/// The folder a portable copy keeps its data in, next to the executable.
+pub const PORTABLE_DIR: &str = "zero-data";
+
+/// The marker file that turns portable mode on without a command-line flag.
+/// Shipping an empty file with this name next to the exe is friendlier than
+/// asking a player to remember a flag.
+pub const PORTABLE_MARKER: &str = "zero-portable.txt";
+
+/// Where the durable data lives, and which rule decided it. Kept as a value
+/// so the settings page, the MCP layer and a verification run all report the
+/// same answer instead of recomputing it three different ways.
+#[derive(Clone, Debug)]
+pub struct DataLocation {
+    /// "环境变量指定" / "便携模式" / "用户目录".
+    pub mode: &'static str,
+    /// The directory itself, created on first write (not here).
+    pub dir: PathBuf,
+}
+
+impl DataLocation {
+    /// True when the portable marker or the `--portable` flag decided it.
+    pub fn portable(&self) -> bool {
+        self.mode == "便携模式"
+    }
+}
+
 /// The per-user data folder. The theme packs directory is created lazily by
 /// the theme engine, so preferences must not depend on that folder existing.
 ///
-/// `ZERO_DATA_DIR` overrides the location outright, which makes a portable
-/// install possible and lets the self-test exercise the real read/write path
-/// without touching the user's own settings.
-pub fn data_dir() -> PathBuf {
-    let dir = match std::env::var("ZERO_DATA_DIR") {
-        Ok(custom) if !custom.trim().is_empty() => PathBuf::from(custom),
-        _ => {
-            let base = std::env::var("APPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| std::env::temp_dir());
-            base.join("Zero")
+/// Resolution order, first hit wins:
+/// 1. `ZERO_DATA_DIR` - overrides the location outright, which lets the
+///    self-test exercise the real read/write path without touching the
+///    user's own settings.
+/// 2. Portable mode - the `--portable` flag, or a `zero-portable.txt` next to
+///    the exe - puts everything in `<exe dir>/zero-data`.
+/// 3. `%APPDATA%\Zero`, the normal per-user location.
+///
+/// This is the pure half of `data_dir`: the inputs are handed in, so the
+/// self-test can drive each branch without touching the real environment or
+/// the executable. `location()` is the process-real wrapper.
+pub fn resolve_data_dir(
+    exe_dir: &std::path::Path,
+    args: &[String],
+    env_override: Option<&str>,
+    appdata: Option<&std::path::Path>,
+) -> DataLocation {
+    if let Some(custom) = env_override {
+        if !custom.trim().is_empty() {
+            return DataLocation {
+                mode: "环境变量指定",
+                dir: PathBuf::from(custom),
+            };
         }
+    }
+    if is_portable(exe_dir, args) {
+        return DataLocation {
+            mode: "便携模式",
+            dir: exe_dir.join(PORTABLE_DIR),
+        };
+    }
+    let base = match appdata {
+        Some(base) => base.to_path_buf(),
+        None => std::env::temp_dir(),
     };
+    DataLocation {
+        mode: "用户目录",
+        dir: base.join("Zero"),
+    }
+}
+
+/// Whether this process was started in portable mode: the flag wins, and the
+/// marker file next to the exe is the no-flag equivalent.
+///
+/// Pure over its inputs, so the self-test can check both triggers.
+pub fn is_portable(exe_dir: &std::path::Path, args: &[String]) -> bool {
+    args.iter().any(|a| a == "--portable") || exe_dir.join(PORTABLE_MARKER).is_file()
+}
+
+/// The executable's own directory, or the temp dir when it cannot be found
+/// (a build that has not been linked yet).
+fn current_exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(PathBuf::from))
+        .unwrap_or_else(|| std::env::temp_dir())
+}
+
+/// The resolved location for this process. Reads the environment and the
+/// real executable, but never creates anything on disk.
+pub fn location() -> DataLocation {
+    let args: Vec<String> = std::env::args().collect();
+    let appdata = std::env::var("APPDATA").ok().map(PathBuf::from);
+    resolve_data_dir(
+        &current_exe_dir(),
+        &args,
+        std::env::var("ZERO_DATA_DIR").ok().as_deref(),
+        appdata.as_deref(),
+    )
+}
+
+/// The per-user data folder for this process, creating it on first use.
+pub fn data_dir() -> PathBuf {
+    let dir = location().dir;
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Where portable mode keeps its data, or `None` when portable mode is off.
+///
+/// Only callers that need to know which mode is active should ask this;
+/// everything else just uses `data_dir`.
+pub fn portable_root() -> Option<PathBuf> {
+    let loc = location();
+    if loc.portable() {
+        Some(loc.dir)
+    } else {
+        None
+    }
+}
+
+/// A one-line description of where data is going, for the settings page and
+/// for verification runs.
+pub fn data_dir_label() -> String {
+    let loc = location();
+    format!("{}：{}", loc.mode, loc.dir.to_string_lossy())
 }
 
 fn prefs_path() -> PathBuf {

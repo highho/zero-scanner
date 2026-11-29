@@ -268,6 +268,28 @@ fn main() -> eframe::Result<()> {
         std::process::exit(if ok { 0 } else { 1 });
     }
 
+    // 不进界面也能核对数据位置：这次进程解析到什么模式、目录，目录是否真的
+    // 建得起来且可写；带 --portable 再跑一次，确认它确实换到了 exe 旁边。
+    if args.iter().any(|a| a == "--portable-check") {
+        let loc = crate::prefs::location();
+        println!("模式：{}", loc.mode);
+        println!("目录：{}", loc.dir.display());
+        println!("便携：{}", if loc.portable() { "是" } else { "否" });
+        match std::fs::create_dir_all(&loc.dir).and_then(|()| {
+            std::fs::write(loc.dir.join("portable-check.txt"), "ok").map(|_| ())
+        }) {
+            Ok(()) => {
+                println!("目录可写：是");
+                let _ = std::fs::remove_file(loc.dir.join("portable-check.txt"));
+                std::process::exit(0);
+            }
+            Err(e) => {
+                println!("目录可写：否（{e}）");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let screenshot = parse_screenshot(&args);
     if let Some(path) = &screenshot {
         if let Some(parent) = path.parent() {

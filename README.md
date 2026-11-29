@@ -25,9 +25,9 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [`zero-scanner-1.2.0-setup-x64.exe`](https://github.com/highho/zero-scanner/releases/latest) | 安装版：**不需要管理员权限**，装进用户目录，带桌面 / 开始菜单快捷方式与卸载项 |
+| [`zero-scanner-1.7.0-setup-x64.exe`](https://github.com/highho/zero-scanner/releases/latest) | 安装版：**不需要管理员权限**，装进用户目录，带桌面 / 开始菜单快捷方式与卸载项 |
 | [`zero-scanner.exe`](https://github.com/highho/zero-scanner/releases/latest) | 便携版，单文件，双击即用 |
-| [`zero-scanner-v1.2.0-windows.zip`](https://github.com/highho/zero-scanner/releases/latest) | 同一份 exe + 说明文档与界面截图 |
+| [`zero-scanner-v1.7.0-windows.zip`](https://github.com/highho/zero-scanner/releases/latest) | 同一份 exe + 说明文档与界面截图 |
 
 - **三种拿法，一个二进制**：便携版直接跑；zip 解压即用；安装版会装到 `%LOCALAPPDATA%\Programs\Zero`，写开始菜单和桌面快捷方式，卸载时**保留你的 `zero-workspace.json`**（地址列表、补丁记录都在里面）。
 - **会自己更新**：装好之后，程序启动时自己检查新版本，一键下载替换、重启生效（走 `gh-proxy.com` 镜像，见 [自动更新](#自动更新)）。
@@ -218,7 +218,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 - 不带 token 或 token 不对：一律 `401`。服务只监听 `127.0.0.1`，不对外。
 - 服务自持一个**独立引擎会话**（自己的进程句柄、扫描状态、补丁账本），不和 GUI 共享可变状态。
 
-### 21 个工具
+### 22 个工具
 
 | 分类 | 工具 | 能做什么 |
 | --- | --- | --- |
@@ -243,6 +243,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 | 扫描 | `zero_presets` | 扫描预设的 `list` / `apply` / `save` / `remove`：把常用搜法存下来一键套用 |
 | 扫描 | `zero_snapshots` | 扫描快照的 `save` / `list` / `diff` / `remove`：把这次候选存下来，下次扫描后对比谁还在、谁消失、谁新出现 |
 | 排查 | `zero_replay` | 排查记录的 `start` / `stop` / `list` / `show` / `export` / `remove`：录一段排查，之后能照着走一遍或导出成 Markdown |
+| 环境 | `zero_data_dir` | 当前数据位置：模式、目录、是否便携、便携标记文件名；`--portable` / `zero-portable.txt` 判定 |
 
 ### 客户端配置示例
 
@@ -268,7 +269,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 | --- | --- |
 | `zero-scanner.exe` | 图形界面 |
 | `zero-scanner.exe --mcp <port>` | 无界面启动 MCP 服务（不写端口默认 3777） |
-| `zero-scanner.exe --selftest` | 跑 244 项自检，结论写 `selftest.log`，退出码即结果 |
+| `zero-scanner.exe --selftest` | 跑 254 项自检，结论写 `selftest.log`，退出码即结果 |
 | `zero-scanner.exe --verify <pid>` | 对目标进程做 8 项可用性验证 |
 | `zero-scanner.exe --e2e <pid> [info]` | 30 项端到端验证（配合 `e2e_target.py`） |
 | `zero-scanner.exe --screenshot <png> --tab <名字>` | 渲染某个页面为 PNG（界面回归用，加 `--settings` 连设置弹窗一起） |
@@ -354,7 +355,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 │     ├─ replay.rs       排查记录（把一次排查记成可回放的步骤）
 │     ├─ hotkey.rs       快捷键
 │     ├─ mcp.rs          MCP 服务
-│     ├─ selftest.rs     244 项自检
+│     ├─ selftest.rs     254 项自检
 │     ├─ e2e.rs          端到端验证
 │     └─ model.rs        值类型与扫描类型
 └─ e2e_target.py         端到端测试目标进程
@@ -384,7 +385,7 @@ cargo build --release
 ```bash
 cp app/target/release/zero-scanner.exe dist/
 bash installer/build.sh
-# 产物：dist/zero-scanner-1.2.0-setup-x64.exe
+# 产物：dist/zero-scanner-1.7.0-setup-x64.exe
 ```
 
 安装逻辑在 [`installer/Zero.nsi`](installer/Zero.nsi)（版本号在这里改），图标是 [`installer/zero.ico`](installer/zero.ico)（与 `app/icon/zero.ico` 是同一份文件）。安装包默认装到用户目录、申请的是用户级权限，所以整个流程不用弹 UAC。
@@ -394,7 +395,7 @@ bash installer/build.sh
 两条独立的证据线：**断言管逻辑，截图管渲染**。
 
 ```bash
-# 244 项自检：扫描 / 指针 / 反汇编 / 补丁 / 汇编 / CT / 分诊 / Lua / 更新 / 热图 / 调试 …
+# 254 项自检：扫描 / 指针 / 反汇编 / 补丁 / 汇编 / CT / 分诊 / Lua / 更新 / 热图 / 调试 / 便携模式 …
 zero-scanner.exe --selftest
 
 # 30 项端到端：起一个真实目标进程，把整条链路跑一遍

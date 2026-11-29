@@ -1934,6 +1934,79 @@ pub fn run() -> bool {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // 便携模式：--portable 和 exe 旁的 zero-portable.txt 是两条进入同一条
+    // 目录的路，都必须解析到 <exe 目录>/zero-data，而不是用户目录；环境变量
+    // 仍然优先于两者。最后核对本次进程真正解析到的位置与说明是否一致。
+    {
+        use crate::prefs;
+        let exe_probe = std::env::temp_dir().join("zero-selftest-exe-probe");
+        std::fs::remove_dir_all(&exe_probe).ok();
+        std::fs::create_dir_all(&exe_probe).ok();
+        let portable_args = vec!["--portable".to_string()];
+
+        let via_flag = prefs::resolve_data_dir(&exe_probe, &portable_args, None, None);
+        check!(
+            via_flag.mode == "便携模式",
+            "prefs: --portable 必须判定为便携模式"
+        );
+        check!(
+            via_flag.dir == exe_probe.join(prefs::PORTABLE_DIR),
+            "prefs: 便携数据目录必须落在 exe 旁的 zero-data"
+        );
+        check!(via_flag.portable(), "prefs: 便携模式必须被识别为 portable");
+
+        let marker = exe_probe.join(prefs::PORTABLE_MARKER);
+        std::fs::write(&marker, "").ok();
+        let via_marker = prefs::resolve_data_dir(&exe_probe, &[], None, None);
+        check!(
+            via_marker.mode == "便携模式",
+            "prefs: 标记文件必须判定为便携模式"
+        );
+        check!(
+            via_marker.dir == exe_probe.join(prefs::PORTABLE_DIR),
+            "prefs: 标记文件的便携目录与 --portable 一致"
+        );
+
+        let portable_vs_appdata = prefs::resolve_data_dir(
+            &exe_probe,
+            &portable_args,
+            None,
+            Some(&std::env::temp_dir().join("zero-selftest-appdata")),
+        );
+        check!(
+            portable_vs_appdata.mode == "便携模式",
+            "prefs: 便携必须优先于用户目录"
+        );
+
+        let env_vs_portable = prefs::resolve_data_dir(
+            &exe_probe,
+            &portable_args,
+            Some("H:\\class\\Cheat Engine Zero\\selftest-data"),
+            None,
+        );
+        check!(
+            env_vs_portable.mode == "环境变量指定",
+            "prefs: 环境变量必须优先于便携模式"
+        );
+        check!(
+            !env_vs_portable.portable(),
+            "prefs: 环境变量指定时不应被认成便携"
+        );
+
+        std::fs::remove_file(&marker).ok();
+        std::fs::remove_dir_all(&exe_probe).ok();
+
+        let real_loc = prefs::location();
+        check!(
+            !real_loc.dir.as_os_str().is_empty(),
+            "prefs: 本次进程的数据目录不能为空"
+        );
+        let real_label = prefs::data_dir_label();
+        check!(
+            real_label.contains(&real_loc.dir.to_string_lossy().to_string()),
+            "prefs: 数据位置说明必须与真实目录一致，实际：{real_label}"
+        );
+    }
 
     // 调试器：真实附加子进程靶场，设硬件写断点，验证命中与 detach 无残留。
     {

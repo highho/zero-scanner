@@ -5864,6 +5864,29 @@ impl ZeroApp {
                 ui.add_space(10.0);
                 self.update_panel(ui);
                 ui.add_space(10.0);
+                {
+                    let data_loc = crate::prefs::location();
+                    theme::soft_card().show(ui, |ui| {
+                        ui.label(egui::RichText::new("数据位置").size(12.5).strong());
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}：{}",
+                                data_loc.mode, data_loc.dir.to_string_lossy()
+                            ))
+                            .size(10.5)
+                            .color(theme::muted()),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "便携模式把设置、主题包、预设、快照、回放都放在 exe 旁边的 zero-data 里，换台机器解压即用，不在用户目录留痕迹。用 --portable 启动，或在 exe 旁放一个 zero-portable.txt 开启。",
+                            )
+                            .size(10.0)
+                            .color(theme::faint()),
+                        );
+                    });
+                }
+                ui.add_space(10.0);
                 theme::soft_card().show(ui, |ui| {
                     ui.label(egui::RichText::new("关于 Zero").size(12.5).strong());
                     ui.label(
