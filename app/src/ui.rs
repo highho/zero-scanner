@@ -537,10 +537,17 @@ impl ZeroApp {
                     }
                 } else {
                     ui.add_sized(
-                        [300.0, 30.0],
+                        [220.0, 30.0],
                         egui::TextEdit::singleline(&mut self.replay_name)
                             .hint_text("给这次排查起个名字")
                             .font(egui::FontId::proportional(12.5)),
+                    );
+                    ui.add_space(6.0);
+                    ui.add_sized(
+                        [150.0, 30.0],
+                        egui::TextEdit::singleline(&mut self.replay_tags)
+                            .hint_text("标签（可选）")
+                            .font(egui::FontId::proportional(12.0)),
                     );
                     ui.add_space(8.0);
                     if theme::gradient_button(ui, "开始记录", 132.0, true).clicked() {
@@ -599,14 +606,32 @@ impl ZeroApp {
                 return;
             }
 
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut self.replay_search)
+                    .hint_text("检索：名字 / 标签 / 步骤文本")
+                    .font(egui::FontId::proportional(12.0)),
+            );
+            ui.add_space(6.0);
             let mut export: Option<usize> = None;
             let mut delete: Option<usize> = None;
             let names: Vec<(usize, String, String)> = self
                 .replays
                 .iter()
                 .enumerate()
+                .filter(|(_, r)| {
+                    crate::replay::search(std::slice::from_ref(*r), &self.replay_search, "").len()
+                        == 1
+                })
                 .map(|(i, r)| (i, r.name.clone(), r.describe()))
                 .collect();
+            if names.is_empty() {
+                ui.label(
+                    egui::RichText::new("没有匹配的记录。")
+                        .size(10.5)
+                        .color(theme::faint()),
+                );
+            }
             for (i, name, desc) in names {
                 ui.horizontal(|ui| {
                     cell_label(ui, 220.0, &name, false);
@@ -635,6 +660,8 @@ impl ZeroApp {
 
         if !self.is_attached() {
             empty_state(ui, IconKind::Bolt, "先连接一个进程", "在顶部选择游戏进程，再回来设断点。");
+            ui.add_space(10.0);
+            self.hit_log_card(ui);
             return;
         }
         let Some(handle) = self.process.clone() else { return; };
@@ -782,6 +809,7 @@ impl ZeroApp {
                 ui.add_space(4.0);
             }
         });
+        self.hit_log_card(ui);
         if let Some((rip, insn_bytes)) = nop_hit {
             self.patch_hit(rip, &insn_bytes);
         }
@@ -789,6 +817,140 @@ impl ZeroApp {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
+
+    /// 命中记录卡片。不依赖是否已连接进程——旧的证据随时能翻。
+    fn hit_log_card(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(8.0);
+        let now = crate::snapshot::now_secs();
+        let mut save_log = false;
+        let mut open_log: Option<usize> = None;
+        let mut delete_log: Option<usize> = None;
+        theme::card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("命中记录").size(14.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    theme::tag(ui, &format!("{} 份", self.hit_logs.len()), theme::faint());
+                });
+            });
+            ui.label(
+                egui::RichText::new("把这次命中的指令与寄存器存成一份记录，进程退了也还在，之后能检索。")
+                    .size(10.5)
+                    .color(theme::muted()),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [150.0, 28.0],
+                    egui::TextEdit::singleline(&mut self.hitlog_name)
+                        .hint_text("记录名字")
+                        .font(FontId::proportional(12.0)),
+                );
+                ui.add_space(4.0);
+                ui.add_sized(
+                    [(ui.available_width() - 108.0).max(120.0), 28.0],
+                    egui::TextEdit::singleline(&mut self.hitlog_tags)
+                        .hint_text("标签，逗号或空格分隔")
+                        .font(FontId::proportional(12.0)),
+                );
+                if theme::outline_button(ui, "存为记录", self.dbg.is_some()).clicked() {
+                    save_log = true;
+                }
+            });
+            if let Some(note) = &self.hitlog_note {
+                ui.label(egui::RichText::new(note).size(10.5).color(theme::muted()));
+            }
+            ui.add_space(6.0);
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut self.hitlog_search)
+                    .hint_text("检索：名字 / 标签 / 指令文本 / 地址")
+                    .font(FontId::proportional(12.0)),
+            );
+            let found: Vec<usize> = self
+                .hit_logs
+                .iter()
+                .enumerate()
+                .filter(|(_, log)| {
+                    crate::hits::search(std::slice::from_ref(*log), &self.hitlog_search, "")
+                        .len()
+                        == 1
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if self.hit_logs.is_empty() {
+                ui.label(
+                    egui::RichText::new("还没有存过命中记录。")
+                        .size(10.5)
+                        .color(theme::faint()),
+                );
+            } else if found.is_empty() {
+                ui.label(
+                    egui::RichText::new("没有匹配的记录。")
+                        .size(10.5)
+                        .color(theme::faint()),
+                );
+            }
+            for index in found {
+                let log = &self.hit_logs[index];
+                ui.horizontal(|ui| {
+                    if theme::pill(ui, &log.name, self.hitlog_open == Some(index)).clicked() {
+                        open_log = Some(index);
+                    }
+                    ui.label(egui::RichText::new(log.describe(now)).size(10.0).color(theme::faint()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if theme::outline_button(ui, "删", true).clicked() {
+                            delete_log = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = self.hitlog_open {
+                if let Some(log) = self.hit_logs.get(index) {
+                    ui.add_space(6.0);
+                    theme::divider(ui);
+                    ui.add_space(4.0);
+                    theme::section_label(ui, &format!("「{}」的命中", log.name));
+                    for hit in log.hits.iter().take(50) {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "@{:#X}  {}  · 线程 {} · 写后 {}",
+                                hit.rip,
+                                hit.asm,
+                                hit.thread,
+                                hit.written
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "?".to_string())
+                            ))
+                            .size(11.0)
+                            .monospace()
+                            .color(theme::text()),
+                        );
+                    }
+                    if log.hits.len() > 50 {
+                        ui.label(
+                            egui::RichText::new(format!("…共 {} 条", log.hits.len()))
+                                .size(10.0)
+                                .color(theme::faint()),
+                        );
+                    }
+                }
+            }
+        });
+        if save_log {
+            self.save_hit_log();
+        }
+        if let Some(index) = open_log {
+            self.hitlog_open = if self.hitlog_open == Some(index) {
+                None
+            } else {
+                Some(index)
+            };
+        }
+        if let Some(index) = delete_log {
+            self.delete_hit_log(index);
+        }
+    }
 
     pub fn ui_statusbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("zero_status")
@@ -1400,6 +1562,13 @@ impl ZeroApp {
                     .color(theme::muted()),
             );
             ui.add_space(6.0);
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut self.snapshot_tags)
+                    .hint_text("标签（可选），逗号或空格分隔")
+                    .font(FontId::proportional(12.0)),
+            );
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_sized(
                     [ui.available_width() - 84.0, 28.0],
@@ -1419,7 +1588,33 @@ impl ZeroApp {
                         .color(theme::faint()),
                 );
             }
-            for (index, snapshot) in self.snapshots.iter().enumerate() {
+            ui.add_space(4.0);
+            ui.add_sized(
+                [ui.available_width(), 26.0],
+                egui::TextEdit::singleline(&mut self.snapshot_search)
+                    .hint_text("检索：名字 / 标签 / 地址")
+                    .font(FontId::proportional(12.0)),
+            );
+            let visible: Vec<usize> = self
+                .snapshots
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| {
+                    crate::snapshot::search(std::slice::from_ref(*item), &self.snapshot_search, "")
+                        .len()
+                        == 1
+                })
+                .map(|(i, _)| i)
+                .collect();
+            if !self.snapshots.is_empty() && visible.is_empty() {
+                ui.label(
+                    egui::RichText::new("没有匹配的快照。")
+                        .size(10.0)
+                        .color(theme::faint()),
+                );
+            }
+            for index in visible {
+                let snapshot = &self.snapshots[index];
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if theme::pill(ui, &snapshot.name, false).clicked() && has_hits {

@@ -5,7 +5,7 @@
 
 !define APP_NAME "Zero 智能内存工作台"
 !define APP_EXE "zero-scanner.exe"
-!define APP_VERSION "1.7.0"
+!define APP_VERSION "1.8.0"
 !define PUBLISHER "highho"
 !define APP_URL "https://github.com/highho/zero-scanner"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ZeroScanner"
@@ -17,7 +17,7 @@ InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-VIProductVersion "1.7.0.0"
+VIProductVersion "1.8.0.0"
 VIAddVersionKey /LANG=2052 "ProductName" "${APP_NAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "Zero 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"

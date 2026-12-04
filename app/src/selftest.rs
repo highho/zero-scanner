@@ -563,6 +563,32 @@ pub fn run() -> bool {
             snapshot::find(&list, "  A  ").is_some(),
             "snapshot: a name is found regardless of case and padding"
         );
+        // 标签与检索：三类历史数据共用同一套规则。
+        let tagged = snapshot::take_tagged(
+            "Boss 前",
+            "game.exe",
+            "首次",
+            &[" Boss ".to_string(), "boss".to_string()],
+            &hits,
+        );
+        check!(
+            tagged.tags == vec!["Boss".to_string()],
+            "snapshot: tags are trimmed and case-deduped ({:?})",
+            tagged.tags
+        );
+        check!(
+            !snapshot::search(std::slice::from_ref(&tagged), "", "boss").is_empty(),
+            "snapshot: search filters by tag"
+        );
+        check!(
+            !snapshot::search(std::slice::from_ref(&tagged), "00001000", "").is_empty(),
+            "snapshot: search matches an address the snapshot holds"
+        );
+        let mut tag_list = vec![tagged];
+        check!(
+            snapshot::set_tags(&mut tag_list, "boss 前", "关卡, 钱").unwrap_or(0) == 2,
+            "snapshot: tags can be replaced after the fact"
+        );
     }
     {
         // 回放记录存的是「怎么做」，重放一遍才会得到同一批地址。
@@ -626,6 +652,62 @@ pub fn run() -> bool {
             "replay: an old record without new fields still loads ({})",
             loaded.len()
         );
+        // 标签与检索：按步骤文本也能找回一份记录。
+        let mut tagged = replay::Recipe::new("金币排查", "game.exe");
+        tagged.tags = vec!["Boss".to_string()];
+        tagged.push(replay::Step::Note {
+            text: "打完 Boss 之后".to_string(),
+        });
+        check!(
+            replay::search(std::slice::from_ref(&tagged), "boss", "").len() == 1,
+            "replay: search matches a tag"
+        );
+        check!(
+            replay::search(std::slice::from_ref(&tagged), "打完", "").len() == 1,
+            "replay: search matches step text"
+        );
+        let mut tagged_list = vec![tagged];
+        check!(
+            replay::set_tags(&mut tagged_list, "金币排查", "关卡,钱").unwrap_or(0) == 2,
+            "replay: tags can be replaced after the fact"
+        );
+    }
+    {
+        // 命中记录：断点证据要能存下来，进程退了也还能检索。
+        use crate::hits;
+        let text = r#"[{"name":"金币写入","process_name":"game.exe","tags":["Boss"],"hits":[{"address":4096,"rip":8192,"asm":"mov [rax], ecx","thread":7,"written":999}]}]"#;
+        let mut list: Vec<hits::HitLog> = serde_json::from_str(text).unwrap_or_default();
+        check!(
+            list.len() == 1 && list[0].hits[0].asm.contains("mov"),
+            "hits: a saved log keeps the instruction text"
+        );
+        check!(
+            hits::search(&list, "boss", "").len() == 1,
+            "hits: search matches a tag"
+        );
+        check!(
+            hits::search(&list, "mov", "").len() == 1,
+            "hits: search matches the disassembly"
+        );
+        check!(
+            hits::set_tags(&mut list, "金币写入", "钱, Boss").unwrap_or(0) == 2,
+            "hits: tags can be replaced after the fact"
+        );
+        let upserted = hits::upsert(
+            &mut list,
+            hits::HitLog {
+                name: "金币写入".to_string(),
+                process_name: "game.exe".to_string(),
+                is_64bit: true,
+                tags: Vec::new(),
+                taken_at: 0,
+                hits: Vec::new(),
+            },
+        );
+        check!(
+            upserted && list.len() == 1,
+            "hits: saving the same name replaces instead of piling up"
+        );
     }
     // Every MCP tool the docs promise must actually be declared, or an agent
         // reading the tool list cannot call it.
@@ -635,6 +717,7 @@ pub fn run() -> bool {
             "zero_presets",
             "zero_snapshots",
             "zero_replay",
+            "zero_hits",
         ] {
             check!(
                 names.iter().any(|n| n == expected),

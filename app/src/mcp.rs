@@ -536,23 +536,43 @@ fn tool_definitions() -> Vec<Json> {
             }
         }),        json!({
             "name": "zero_snapshots",
-            "description": "扫描快照与对比。action=save 把当前候选存成一份快照（给个 name）；action=list 列出存过的；action=diff 与当前候选做差集，回答「哪些地址活了下来、哪些消失、哪些新出现」；action=remove 删掉一份。",
+            "description": "扫描快照与对比。action=save 把当前候选存成一份快照（给个 name 和可选 tags）；action=list 列出存过的，可用 search 按名字/进程/地址检索、用 tag 按标签过滤；action=diff 与当前候选做差集，回答「哪些地址活了下来、哪些消失、哪些新出现」；action=tag 改一份的标签；action=remove 删掉一份。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "save / list / diff / remove，默认 list" },
-                    "name": { "type": "string", "description": "快照名字；save 省略时按序号自动起名" }
+                    "action": { "type": "string", "description": "save / list / diff / tag / remove，默认 list" },
+                    "name": { "type": "string", "description": "快照名字；save 省略时按序号自动起名" },
+                    "tags": { "type": "string", "description": "save / tag 时用逗号或空格分隔的标签" },
+                    "search": { "type": "string", "description": "action=list 时的检索词（名字、进程、扫描方式或地址）" },
+                    "tag": { "type": "string", "description": "action=list 时只看带这个标签的快照" }
                 },
                 "required": ["action"]
             }
         }),        json!({
             "name": "zero_replay",
-            "description": "排查记录。action=start 开始录（给个 name），之后每次 attach / 扫描 / 加地址都会按顺序记下来；action=stop 收尾并保存；action=list 列出存过的；action=show 看一份的完整步骤；action=export 导出成 Markdown 并返回路径；action=remove 删掉一份。存下来的记录和界面上「排查记录」页是同一份文件。",
+            "description": "排查记录。action=start 开始录（给个 name 和可选 tags），之后每次 attach / 扫描 / 加地址都会按顺序记下来；action=stop 收尾并保存；action=list 列出存过的，可用 search / tag 检索；action=show 看一份的完整步骤；action=export 导出成 Markdown 并返回路径；action=tag 改一份的标签；action=remove 删掉一份。存下来的记录和界面上「排查记录」页是同一份文件。",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "action": { "type": "string", "description": "start / stop / list / show / export / remove，默认 list" },
-                    "name": { "type": "string", "description": "记录名字；start 省略时按序号自动起名" }
+                    "action": { "type": "string", "description": "start / stop / list / show / export / tag / remove，默认 list" },
+                    "name": { "type": "string", "description": "记录名字；start 省略时按序号自动起名" },
+                    "tags": { "type": "string", "description": "start / tag 时用逗号或空格分隔的标签" },
+                    "search": { "type": "string", "description": "action=list 时的检索词（名字、进程或步骤文本）" },
+                    "tag": { "type": "string", "description": "action=list 时只看带这个标签的记录" }
+                },
+                "required": ["action"]
+            }
+        }),        json!({
+            "name": "zero_hits",
+            "description": "把断点命中存成带标签的记录，之后能检索。action=save 存下当前命中（name + 可选 tags）；action=list 列出/检索（search 按名字、标签、指令文本或地址，tag 精确过滤）；action=show 看一份的命中明细；action=tag 改标签；action=remove 删掉一份。",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "save / list / show / tag / remove，默认 list" },
+                    "name": { "type": "string", "description": "记录名字；save 省略时按序号自动起名" },
+                    "tags": { "type": "string", "description": "save / tag 时用逗号或空格分隔的标签" },
+                    "search": { "type": "string", "description": "action=list 时的检索词（名字、标签、指令文本或地址）" },
+                    "tag": { "type": "string", "description": "action=list 时只看带这个标签的记录" }
                 },
                 "required": ["action"]
             }
@@ -1205,12 +1225,27 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     if list.is_empty() {
                         return Ok("还没有快照。扫描之后 action=save&name=… 存一份，下次扫描完 action=diff 就能看出哪些地址活了下来。".to_string());
                     }
+                    let search = args.get("search").and_then(|s| s.as_str()).unwrap_or("");
+                    let tag = args.get("tag").and_then(|s| s.as_str()).unwrap_or("");
+                    let found = crate::snapshot::search(&list, search, tag);
+                    if found.is_empty() {
+                        return Ok(format!(
+                            "{} 份快照里没有匹配「{}」{}。去掉 search/tag 可以看全部。",
+                            list.len(),
+                            search.trim(),
+                            if tag.trim().is_empty() { String::new() } else { format!("（标签 {}）", tag.trim()) }
+                        ));
+                    }
                     let now = crate::snapshot::now_secs();
-                    let mut text = format!("{} 份快照：", list.len());
-                    for (i, snapshot) in list.iter().enumerate() {
+                    let mut text = if search.trim().is_empty() && tag.trim().is_empty() {
+                        format!("{} 份快照：", list.len())
+                    } else {
+                        format!("{} 份快照里匹配 {} 份：", list.len(), found.len())
+                    };
+                    for (i, snapshot) in found.iter().enumerate() {
                         text.push_str(&format!("\n  {}. {} — {}", i + 1, snapshot.name, snapshot.describe(now)));
                     }
-                    text.push_str("\n\n对比：action=diff&name=…（拿它和当前候选做差集）");
+                    text.push_str("\n\n检索：action=list&search=… 或 tag=…；改标签：action=tag&name=…&tags=…；对比：action=diff&name=…");
                     Ok(text)
                 }
                 "save" => {
@@ -1241,16 +1276,20 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                         guard.last_kind.clone()
                     };
                     let count = hits.len();
+                    let tags = crate::tags::parse(
+                        args.get("tags").and_then(|t| t.as_str()).unwrap_or(""),
+                    );
                     let replaced = crate::snapshot::upsert(
                         &mut list,
-                        crate::snapshot::take(&name, &process_name, &kind, &hits),
+                        crate::snapshot::take_tagged(&name, &process_name, &kind, &tags, &hits),
                     );
                     crate::snapshot::save(&list)?;
                     Ok(format!(
-                        "{}快照「{}」：{} 个地址。\n下次扫描后调 action=diff&name={} 就能看出谁活了下来。",
+                        "{}快照「{}」：{} 个地址{}。\n下次扫描后调 action=diff&name={} 就能看出谁活了下来。",
                         if replaced { "已覆盖" } else { "已保存" },
                         name,
                         count,
+                        if tags.is_empty() { String::new() } else { format!("，标签：{}", tags.join(" · ")) },
                         name
                     ))
                 }
@@ -1273,6 +1312,17 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     let diff = crate::snapshot::diff(snapshot, &hits);
                     Ok(diff.report(12))
                 }
+                "tag" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "tag 需要 name".to_string())?;
+                    let tags = args.get("tags").and_then(|t| t.as_str()).unwrap_or("");
+                    let mut list = crate::snapshot::load();
+                    let count = crate::snapshot::set_tags(&mut list, name, tags)?;
+                    crate::snapshot::save(&list)?;
+                    Ok(format!("快照「{}」现在有 {} 个标签", name.trim(), count))
+                }
                 "remove" => {
                     let name = args
                         .get("name")
@@ -1287,7 +1337,7 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     crate::snapshot::save(&list)?;
                     Ok(format!("已删除快照「{}」，还剩 {} 份", name.trim(), list.len()))
                 }
-                other => Err(format!("未知 action：{other}（save / list / diff / remove）")),
+                other => Err(format!("未知 action：{other}（save / list / diff / tag / remove）")),
             }
         }
         "zero_replay" => {
@@ -1315,6 +1365,9 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                         .map(|h| h.name.clone())
                         .unwrap_or_default();
                     let mut recipe = crate::replay::Recipe::new(&name, &process);
+                    recipe.tags = crate::tags::parse(
+                        args.get("tags").and_then(|t| t.as_str()).unwrap_or(""),
+                    );
                     if !process.is_empty() {
                         recipe.push(crate::replay::Step::Attach { process });
                     }
@@ -1354,11 +1407,26 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     if list.is_empty() {
                         return Ok("还没有排查记录。action=start&name=… 开始录一段。".to_string());
                     }
-                    let mut text = format!("{} 份排查记录：", list.len());
-                    for (i, recipe) in list.iter().enumerate() {
+                    let search = args.get("search").and_then(|s| s.as_str()).unwrap_or("");
+                    let tag = args.get("tag").and_then(|s| s.as_str()).unwrap_or("");
+                    let found = crate::replay::search(&list, search, tag);
+                    if found.is_empty() {
+                        return Ok(format!(
+                            "{} 份排查记录里没有匹配「{}」{}。去掉 search/tag 可以看全部。",
+                            list.len(),
+                            search.trim(),
+                            if tag.trim().is_empty() { String::new() } else { format!("（标签 {}）", tag.trim()) }
+                        ));
+                    }
+                    let mut text = if search.trim().is_empty() && tag.trim().is_empty() {
+                        format!("{} 份排查记录：", list.len())
+                    } else {
+                        format!("{} 份排查记录里匹配 {} 份：", list.len(), found.len())
+                    };
+                    for (i, recipe) in found.iter().enumerate() {
                         text.push_str(&format!("\n  {}. {} — {}", i + 1, recipe.name, recipe.describe()));
                     }
-                    text.push_str("\n\n查看：action=show&name=…；导出：action=export&name=…");
+                    text.push_str("\n\n检索：action=list&search=… 或 tag=…；改标签：action=tag&name=…&tags=…；查看：action=show&name=…；导出：action=export&name=…");
                     Ok(text)
                 }
                 "show" => {
@@ -1396,6 +1464,17 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     std::fs::write(&path, recipe.render()).map_err(|e| e.to_string())?;
                     Ok(format!("已导出到 {}", path.display()))
                 }
+                "tag" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "tag 需要 name".to_string())?;
+                    let tags = args.get("tags").and_then(|t| t.as_str()).unwrap_or("");
+                    let mut list = crate::replay::load();
+                    let count = crate::replay::set_tags(&mut list, name, tags)?;
+                    crate::replay::save(&list)?;
+                    Ok(format!("排查记录「{}」现在有 {} 个标签", name.trim(), count))
+                }
                 "remove" => {
                     let name = args
                         .get("name")
@@ -1411,8 +1490,145 @@ fn call_tool(name: &str, args: &Json, engine: &Arc<Mutex<Engine>>) -> Result<Str
                     Ok(format!("已删除排查记录「{}」，还剩 {} 份", name.trim(), list.len()))
                 }
                 other => Err(format!(
-                    "未知 action：{other}（start / stop / list / show / export / remove）"
+                    "未知 action：{other}（start / stop / list / show / export / tag / remove）"
                 )),
+            }
+        }
+        "zero_hits" => {
+            let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("list");
+            match action {
+                "list" => {
+                    let list = crate::hits::load();
+                    if list.is_empty() {
+                        return Ok("还没有命中记录。设断点命中后 action=save&name=… 存一份。".to_string());
+                    }
+                    let search = args.get("search").and_then(|s| s.as_str()).unwrap_or("");
+                    let tag = args.get("tag").and_then(|s| s.as_str()).unwrap_or("");
+                    let found = crate::hits::search(&list, search, tag);
+                    if found.is_empty() {
+                        return Ok(format!(
+                            "{} 份命中记录里没有匹配「{}」{}。去掉 search/tag 可以看全部。",
+                            list.len(),
+                            search.trim(),
+                            if tag.trim().is_empty() { String::new() } else { format!("（标签 {}）", tag.trim()) }
+                        ));
+                    }
+                    let now = crate::snapshot::now_secs();
+                    let mut text = if search.trim().is_empty() && tag.trim().is_empty() {
+                        format!("{} 份命中记录：", list.len())
+                    } else {
+                        format!("{} 份命中记录里匹配 {} 份：", list.len(), found.len())
+                    };
+                    for (i, log) in found.iter().enumerate() {
+                        text.push_str(&format!("\n  {}. {} — {}", i + 1, log.name, log.describe(now)));
+                    }
+                    text.push_str("\n\n查看：action=show&name=…；改标签：action=tag&name=…&tags=…");
+                    Ok(text)
+                }
+                "save" => {
+                    let session = {
+                        let guard = engine.lock().map_err(|_| "引擎状态不可用".to_string())?;
+                        guard
+                            .dbg
+                            .clone()
+                            .ok_or_else(|| "还没有调试会话，先 zero_dbg_start".to_string())?
+                    };
+                    let records = session.hits();
+                    if records.is_empty() {
+                        return Err("还没有命中可以存。设一个断点，去游戏里改那个值，再回来存。".to_string());
+                    }
+                    let process_name = {
+                        let guard = engine.lock().map_err(|_| "引擎状态不可用".to_string())?;
+                        guard
+                            .handle
+                            .as_ref()
+                            .map(|h| h.name.clone())
+                            .unwrap_or_default()
+                    };
+                    let is_64bit = session.status().is_64bit;
+                    let mut list = crate::hits::load();
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|n| n.trim().to_string())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("命中 {}", list.len() + 1));
+                    let tags = crate::tags::parse(
+                        args.get("tags").and_then(|t| t.as_str()).unwrap_or(""),
+                    );
+                    let log = crate::hits::take(&name, &process_name, is_64bit, &tags, &records);
+                    let count = log.hits.len();
+                    let replaced = crate::hits::upsert(&mut list, log);
+                    crate::hits::save(&list)?;
+                    Ok(format!(
+                        "{}命中记录「{}」：{} 条{}。\n查看：action=show&name={}；检索：action=list&search=…",
+                        if replaced { "已更新" } else { "已保存" },
+                        name,
+                        count,
+                        if tags.is_empty() { String::new() } else { format!("，标签：{}", tags.join(" · ")) },
+                        name
+                    ))
+                }
+                "show" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "show 需要 name".to_string())?;
+                    let list = crate::hits::load();
+                    let log = crate::hits::find(&list, name).ok_or_else(|| {
+                        format!("没有叫「{name}」的命中记录。先用 action=list 看看有哪些。")
+                    })?;
+                    let now = crate::snapshot::now_secs();
+                    let mut text = format!("「{}」{}\n", log.name, log.describe(now));
+                    for (i, hit) in log.hits.iter().enumerate() {
+                        text.push_str(&format!(
+                            "\n{}. @{:#X} {} — 线程 {} · 写后 {}",
+                            i + 1,
+                            hit.rip,
+                            hit.asm,
+                            hit.thread,
+                            hit.written
+                                .map(|v| v.to_string())
+                                .unwrap_or_else(|| "?".to_string())
+                        ));
+                        let cols: Vec<String> = hit
+                            .regs
+                            .iter()
+                            .take(6)
+                            .map(|(name, value)| format!("{name}={value}"))
+                            .collect();
+                        if !cols.is_empty() {
+                            text.push_str(&format!("\n   {}", cols.join("   ")));
+                        }
+                    }
+                    Ok(text)
+                }
+                "tag" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "tag 需要 name".to_string())?;
+                    let tags = args.get("tags").and_then(|t| t.as_str()).unwrap_or("");
+                    let mut list = crate::hits::load();
+                    let count = crate::hits::set_tags(&mut list, name, tags)?;
+                    crate::hits::save(&list)?;
+                    Ok(format!("命中记录「{}」现在有 {} 个标签", name.trim(), count))
+                }
+                "remove" => {
+                    let name = args
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .ok_or_else(|| "remove 需要 name".to_string())?;
+                    let mut list = crate::hits::load();
+                    let before = list.len();
+                    list.retain(|l| !l.name.eq_ignore_ascii_case(name.trim()));
+                    if list.len() == before {
+                        return Err(format!("没有叫「{name}」的命中记录"));
+                    }
+                    crate::hits::save(&list)?;
+                    Ok(format!("已删除命中记录「{}」，还剩 {} 份", name.trim(), list.len()))
+                }
+                other => Err(format!("未知 action：{other}（save / list / show / tag / remove）")),
             }
         }
         "zero_symbols" => {

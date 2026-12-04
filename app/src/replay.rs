@@ -39,6 +39,10 @@ pub struct Recipe {
     pub name: String,
     #[serde(default)]
     pub process: String,
+    /// Short labels typed at save time. Defaulted so records written before
+    /// tags existed still load.
+    #[serde(default)]
+    pub tags: Vec<String>,
     #[serde(default)]
     pub steps: Vec<Step>,
 }
@@ -103,6 +107,7 @@ impl Recipe {
         Self {
             name: name.trim().to_string(),
             process: process.to_string(),
+            tags: Vec::new(),
             steps: Vec::new(),
         }
     }
@@ -116,11 +121,17 @@ impl Recipe {
 
     /// 一句概括：几步、连的是谁。
     pub fn describe(&self) -> String {
-        if self.process.is_empty() {
+        let mut text = if self.process.is_empty() {
             format!("{} 步", self.steps.len())
         } else {
             format!("{} 步 · {}", self.steps.len(), self.process)
+        };
+        let tags = crate::tags::line(&self.tags);
+        if !tags.is_empty() {
+            text.push_str(" · ");
+            text.push_str(&tags);
         }
+        text
     }
 
     /// 导出成一份能贴给别人的 Markdown。
@@ -179,6 +190,42 @@ pub fn save(list: &[Recipe]) -> Result<(), String> {
 pub fn find<'a>(list: &'a [Recipe], name: &str) -> Option<&'a Recipe> {
     let key = name.trim();
     list.iter().find(|r| r.name.eq_ignore_ascii_case(key))
+}
+
+/// 按自由文本和/或标签检索。
+///
+/// 查询词匹配名字、进程名、标签，以及每一步的说明文本。最后一项是关键：
+/// 用户常常记得「那次打补丁的记录」，却记不得自己给它起了什么名字。
+pub fn search<'a>(list: &'a [Recipe], query: &str, tag: &str) -> Vec<&'a Recipe> {
+    let wanted = query.trim().to_lowercase();
+    list.iter()
+        .filter(|recipe| {
+            if !tag.trim().is_empty() && !crate::tags::has(&recipe.tags, tag) {
+                return false;
+            }
+            if wanted.is_empty() {
+                return true;
+            }
+            if crate::tags::matches(query, &[&recipe.name, &recipe.process], &recipe.tags) {
+                return true;
+            }
+            recipe
+                .steps
+                .iter()
+                .any(|step| step.describe().to_lowercase().contains(&wanted))
+        })
+        .collect()
+}
+
+/// 替换一份记录的标签，返回现有标签数。
+pub fn set_tags(list: &mut [Recipe], name: &str, raw: &str) -> Result<usize, String> {
+    let key = name.trim();
+    let recipe = list
+        .iter_mut()
+        .find(|r| r.name.eq_ignore_ascii_case(key))
+        .ok_or_else(|| format!("没有名为「{key}」的排查记录"))?;
+    recipe.tags = crate::tags::parse(raw);
+    Ok(recipe.tags.len())
 }
 
 /// 存一份。同名原地替换并提到最前；新条目插最前；超过上限丢最旧的。
@@ -328,5 +375,41 @@ mod tests {
         let old = r#"[{"name":"老记录","process":"game.exe","steps":[{"kind":"note","text":"只有一句话"}]}]"#;
         let list: Vec<Recipe> = serde_json::from_str(old).unwrap();
         assert_eq!(list[0].steps.len(), 1);
+        assert!(list[0].tags.is_empty());
+    }
+
+    #[test]
+    fn tags_round_trip_and_show_in_the_description() {
+        let mut recipe = Recipe::new("金币排查", "game.exe");
+        recipe.tags = vec!["Boss".to_string(), "钱".to_string()];
+        assert!(recipe.describe().contains("标签：Boss · 钱"));
+        let text = serde_json::to_string(&recipe).unwrap();
+        let back: Recipe = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.tags, vec!["Boss", "钱"]);
+    }
+
+    #[test]
+    fn search_matches_name_tag_and_step_text() {
+        let mut a = Recipe::new("金币排查", "game.exe");
+        a.tags = vec!["Boss".to_string()];
+        a.push(scan("9900"));
+        let mut b = Recipe::new("血量", "other.exe");
+        b.tags = vec!["HP".to_string()];
+        b.push(Step::Note { text: "这里换了张地图".to_string() });
+        let list = vec![a, b];
+        assert_eq!(search(&list, "boss", "").len(), 1);
+        assert_eq!(search(&list, "", "HP").len(), 1);
+        assert_eq!(search(&list, "地图", "").len(), 1);
+        assert_eq!(search(&list, "other.exe", "").len(), 1);
+        assert_eq!(search(&list, "", "").len(), 2);
+        assert_eq!(search(&list, "nope", "").len(), 0);
+    }
+
+    #[test]
+    fn set_tags_replaces_and_reports_missing() {
+        let mut list = vec![Recipe::new("A", "game.exe")];
+        assert_eq!(set_tags(&mut list, " a ", "Boss, boss，钱").unwrap(), 2);
+        assert_eq!(list[0].tags, vec!["Boss", "钱"]);
+        assert!(set_tags(&mut list, "missing", "x").is_err());
     }
 }

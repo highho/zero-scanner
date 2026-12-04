@@ -314,6 +314,26 @@ pub struct ZeroApp {
     /// 上一次导出/出错要说的话。
     pub replay_note: Option<String>,
 
+    /// 存快照时顺手打的标签。
+    pub snapshot_tags: String,
+    /// 快照列表的检索词。
+    pub snapshot_search: String,
+    /// 开始录排查时打的标签。
+    pub replay_tags: String,
+    /// 排查记录列表的检索词。
+    pub replay_search: String,
+
+    /// 存下来的断点命中记录，最新在前。
+    pub hit_logs: Vec<crate::hits::HitLog>,
+    pub hitlog_name: String,
+    pub hitlog_tags: String,
+    /// 命中记录列表的检索词。
+    pub hitlog_search: String,
+    /// 上一次存/删命中记录要说的话。
+    pub hitlog_note: Option<String>,
+    /// 展开查看哪一份命中记录。
+    pub hitlog_open: Option<usize>,
+
     pub workspace_path: String,
     pub show_hotkeys: bool,
     pub mcp: Option<mcp::Service>,
@@ -476,6 +496,16 @@ impl ZeroApp {
             replays: crate::replay::load(),
             replay_name: String::new(),
             replay_note: None,
+            snapshot_tags: String::new(),
+            snapshot_search: String::new(),
+            replay_tags: String::new(),
+            replay_search: String::new(),
+            hit_logs: crate::hits::load(),
+            hitlog_name: String::new(),
+            hitlog_tags: String::new(),
+            hitlog_search: String::new(),
+            hitlog_note: None,
+            hitlog_open: None,
             workspace_path: workspace_path(),
             show_hotkeys: false,
             mcp: None,
@@ -595,6 +625,7 @@ impl ZeroApp {
                 name: "进入关卡时".to_string(),
                 process_name: "game.exe".to_string(),
                 kind: "首次 · 精确值".to_string(),
+                tags: vec!["关卡".to_string(), "金币".to_string()],
                 taken_at: crate::snapshot::now_secs().saturating_sub(7200),
                 rows: Vec::new(),
             }];
@@ -630,6 +661,7 @@ impl ZeroApp {
                 });
                 app.replay_current = Some(live);
                 let mut old = crate::replay::Recipe::new("血量排查", "game.exe");
+                old.tags = vec!["血量".to_string(), "Boss".to_string()];
                 old.push(crate::replay::Step::Attach {
                     process: "game.exe".to_string(),
                 });
@@ -651,6 +683,32 @@ impl ZeroApp {
                 app.replay_note =
                     Some("正在录「金币排查」。连上进程、扫描、加地址，都会按顺序记下来。".to_string());
             }
+            // 命中历史存盘后仍可检索：截图里给一份带标签的记录。
+            app.hit_logs = vec![crate::hits::HitLog {
+                name: "金币写入".to_string(),
+                process_name: "game.exe".to_string(),
+                is_64bit: true,
+                tags: vec!["Boss".to_string(), "金币".to_string()],
+                taken_at: crate::snapshot::now_secs().saturating_sub(3600),
+                hits: vec![crate::hits::SavedHit {
+                    slot: 0,
+                    address: 0x7FF6_A1B2_C2D8,
+                    thread: 4242,
+                    rip: 0x7FF6_A1B2_9C40,
+                    asm: "mov [rcx+18], eax".to_string(),
+                    bytes: vec![0x89, 0x41, 0x18],
+                    written: Some(9800),
+                    regs: vec![
+                        ("RAX".to_string(), "0000000000002648".to_string()),
+                        ("RBX".to_string(), "0000000000000000".to_string()),
+                        ("RCX".to_string(), "000001E5B2C3D000".to_string()),
+                        ("RDX".to_string(), "0000000000000000".to_string()),
+                        ("RSI".to_string(), "0000000000000000".to_string()),
+                        ("RDI".to_string(), "0000000000000000".to_string()),
+                    ],
+                }],
+            }];
+            app.hitlog_open = Some(0);
             app.ptr_paths = vec![
                 pointerscan::PointerPath {
                     base: pointerscan::StaticBase {
@@ -2223,12 +2281,20 @@ impl ZeroApp {
         } else {
             self.snapshot_name.trim().to_string()
         };
-        let snapshot = crate::snapshot::take(&name, &self.process_name, &self.last_scan_kind, &self.hits);
+        let tags = crate::tags::parse(&self.snapshot_tags);
+        let snapshot = crate::snapshot::take_tagged(
+            &name,
+            &self.process_name,
+            &self.last_scan_kind,
+            &tags,
+            &self.hits,
+        );
         let count = snapshot.rows.len();
         let replaced = crate::snapshot::upsert(&mut self.snapshots, snapshot);
         match crate::snapshot::save(&self.snapshots) {
             Ok(()) => {
                 self.snapshot_name.clear();
+                self.snapshot_tags.clear();
                 self.toast(
                     format!(
                         "{}快照「{}」：{} 个地址",
@@ -2299,12 +2365,14 @@ impl ZeroApp {
             self.replay_name.trim().to_string()
         };
         let mut recipe = crate::replay::Recipe::new(&name, &self.process_name);
+        recipe.tags = crate::tags::parse(&self.replay_tags);
         if !self.process_name.is_empty() {
             recipe.push(crate::replay::Step::Attach {
                 process: self.process_name.clone(),
             });
         }
         self.replay_current = Some(recipe);
+        self.replay_tags.clear();
         self.replay_note = Some(format!("正在录「{name}」。连上进程、扫描、加地址，都会按顺序记下来。"));
         self.toast(format!("开始记录排查「{name}」"), ToastKind::Success);
     }
@@ -2339,6 +2407,75 @@ impl ZeroApp {
     pub fn discard_replay(&mut self) {
         self.replay_current = None;
         self.replay_note = Some("已放弃这段记录。".to_string());
+    }
+
+    /// 把当前断点命中的证据存成一条带标签的记录。
+    ///
+    /// 断点的命中原本只活在内存里，进程一断就没了。存下来的是「哪条指令、
+    /// 哪个线程、写后多少、当时寄存器」——正是回头复盘「谁在改它」需要的
+    /// 那一组事实，且不依赖目标进程还活着。
+    pub fn save_hit_log(&mut self) {
+        let Some(dbg) = self.dbg.clone() else {
+            self.hitlog_note = Some("先设一个断点并让它命中，再存。".to_string());
+            self.toast("还没有调试会话。", ToastKind::Warn);
+            return;
+        };
+        let records = dbg.hits();
+        if records.is_empty() {
+            self.hitlog_note = Some("断点还没命中，没有可存的证据。".to_string());
+            self.toast("还没有命中可以存。", ToastKind::Warn);
+            return;
+        }
+        let name = if self.hitlog_name.trim().is_empty() {
+            format!("命中 {}", self.hit_logs.len() + 1)
+        } else {
+            self.hitlog_name.trim().to_string()
+        };
+        let tags = crate::tags::parse(&self.hitlog_tags);
+        let is_64bit = dbg.status().is_64bit;
+        let log = crate::hits::take(&name, &self.process_name, is_64bit, &tags, &records);
+        let count = log.hits.len();
+        let replaced = crate::hits::upsert(&mut self.hit_logs, log);
+        match crate::hits::save(&self.hit_logs) {
+            Ok(()) => {
+                self.hitlog_name.clear();
+                self.hitlog_tags.clear();
+                self.hitlog_note = Some(format!(
+                    "{}命中记录「{}」：{} 条",
+                    if replaced { "已更新" } else { "已保存" },
+                    name,
+                    count
+                ));
+                self.toast(
+                    format!(
+                        "{}命中记录「{}」",
+                        if replaced { "已更新" } else { "已保存" },
+                        name
+                    ),
+                    ToastKind::Success,
+                );
+            }
+            Err(e) => {
+                self.hitlog_note = Some(format!("写不进去：{e}"));
+                self.toast(e, ToastKind::Error);
+            }
+        }
+    }
+
+    pub fn delete_hit_log(&mut self, index: usize) {
+        if index >= self.hit_logs.len() {
+            return;
+        }
+        let removed = self.hit_logs.remove(index);
+        match self.hitlog_open {
+            Some(open) if open == index => self.hitlog_open = None,
+            Some(open) if open > index => self.hitlog_open = Some(open - 1),
+            _ => {}
+        }
+        match crate::hits::save(&self.hit_logs) {
+            Ok(()) => self.toast(format!("已删除命中记录「{}」", removed.name), ToastKind::Info),
+            Err(e) => self.toast(e, ToastKind::Error),
+        }
     }
 
     /// 往当前记录里补一步。没在录就什么都不做。

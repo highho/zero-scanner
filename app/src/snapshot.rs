@@ -32,6 +32,10 @@ pub struct Snapshot {
     /// What kind of scan produced it, e.g. "首次 · 精确值".
     #[serde(default)]
     pub kind: String,
+    /// Short labels the user typed at save time. Defaulted so a file written
+    /// before tags existed still loads.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Unix seconds. Zero when the clock was unavailable at save time.
     #[serde(default)]
     pub taken_at: u64,
@@ -50,6 +54,11 @@ impl Snapshot {
         if !age.is_empty() {
             text.push_str(" · ");
             text.push_str(&age);
+        }
+        let tags = crate::tags::line(&self.tags);
+        if !tags.is_empty() {
+            text.push_str(" · ");
+            text.push_str(&tags);
         }
         text
     }
@@ -81,10 +90,22 @@ pub fn now_secs() -> u64 {
 
 /// Capture the current hit list under a name.
 pub fn take(name: &str, process_name: &str, kind: &str, hits: &[ScanHit]) -> Snapshot {
+    take_tagged(name, process_name, kind, &[], hits)
+}
+
+/// Capture the current hit list, carrying the tags typed at save time.
+pub fn take_tagged(
+    name: &str,
+    process_name: &str,
+    kind: &str,
+    tags: &[String],
+    hits: &[ScanHit],
+) -> Snapshot {
     Snapshot {
         name: name.trim().to_string(),
         process_name: process_name.to_string(),
         kind: kind.to_string(),
+        tags: crate::tags::normalize(tags.to_vec()),
         taken_at: now_secs(),
         rows: hits
             .iter()
@@ -191,6 +212,9 @@ pub fn load() -> Vec<Snapshot> {
     match serde_json::from_str::<Vec<Snapshot>>(&text) {
         Ok(mut list) => {
             list.retain(|snapshot| !snapshot.name.trim().is_empty());
+            for snapshot in &mut list {
+                snapshot.tags = crate::tags::normalize(snapshot.tags.clone());
+            }
             list
         }
         Err(_) => Vec::new(),
@@ -230,6 +254,49 @@ pub fn find<'a>(list: &'a [Snapshot], name: &str) -> Option<&'a Snapshot> {
         .find(|item| item.name.eq_ignore_ascii_case(name.trim()))
 }
 
+/// Search by free-text and/or exact tag.
+///
+/// The query is matched against the snapshot name, process, scan kind, tags,
+/// and the addresses it holds. Address matching is what lets a user answer
+/// "which snapshot contained this address I just found" without opening all
+/// twelve of them.
+pub fn search<'a>(list: &'a [Snapshot], query: &str, tag: &str) -> Vec<&'a Snapshot> {
+    let wanted = query.trim().to_lowercase();
+    list.iter()
+        .filter(|snapshot| {
+            if !tag.trim().is_empty() && !crate::tags::has(&snapshot.tags, tag) {
+                return false;
+            }
+            if wanted.is_empty() {
+                return true;
+            }
+            if crate::tags::matches(
+                query,
+                &[&snapshot.name, &snapshot.process_name, &snapshot.kind],
+                &snapshot.tags,
+            ) {
+                return true;
+            }
+            snapshot.rows.iter().any(|row| {
+                let plain = format!("{:X}", row.address).to_lowercase();
+                let padded = format!("{:016X}", row.address).to_lowercase();
+                plain.contains(&wanted) || padded.contains(&wanted)
+            })
+        })
+        .collect()
+}
+
+/// Replace the tags of one snapshot. Returns the number of tags now on it.
+pub fn set_tags(list: &mut [Snapshot], name: &str, raw: &str) -> Result<usize, String> {
+    let key = name.trim();
+    let snapshot = list
+        .iter_mut()
+        .find(|item| item.name.eq_ignore_ascii_case(key))
+        .ok_or_else(|| format!("没有名为「{key}」的快照"))?;
+    snapshot.tags = crate::tags::parse(raw);
+    Ok(snapshot.tags.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +316,7 @@ mod tests {
             name: name.to_string(),
             process_name: "game.exe".to_string(),
             kind: "首次 · 精确值".to_string(),
+            tags: Vec::new(),
             taken_at: 1_000,
             rows: addresses
                 .iter()
@@ -353,5 +421,48 @@ mod tests {
         assert_eq!(age_text(100, 100 + 172_800), "2 天前");
         assert_eq!(age_text(0, 999), "");
         assert_eq!(age_text(500, 100), "");
+    }
+
+    #[test]
+    fn tags_survive_a_save_and_show_up_in_the_description() {
+        let snapshot = take_tagged(
+            "Boss 前",
+            "game.exe",
+            "首次 · 精确值",
+            &["Boss".to_string(), " 钱 ".to_string()],
+            &[hit(0x1000, 1)],
+        );
+        assert_eq!(snapshot.tags, vec!["Boss", "钱"]);
+        assert!(snapshot.describe(0).contains("标签：Boss · 钱"));
+        let text = serde_json::to_string(&snapshot).unwrap();
+        let back: Snapshot = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.tags, vec!["Boss", "钱"]);
+    }
+
+    #[test]
+    fn search_matches_name_tag_process_and_address() {
+        let mut list = vec![take_tagged("Boss 前", "game.exe", "首次", &["Boss".to_string()], &[hit(0x7FF6_1000, 1)])];
+        list.push(take_tagged("血量", "other.exe", "收窄", &["HP".to_string()], &[hit(0x2000, 2)]));
+        assert_eq!(search(&list, "boss", "").len(), 1);
+        assert_eq!(search(&list, "", "HP").len(), 1);
+        assert_eq!(search(&list, "血量", "").len(), 1);
+        assert_eq!(search(&list, "other.exe", "").len(), 1);
+        assert_eq!(search(&list, "7ff61000", "").len(), 1);
+        assert_eq!(search(&list, "", "").len(), 2);
+        assert_eq!(search(&list, "nope", "").len(), 0);
+    }
+
+    #[test]
+    fn anonymous_snapshots_keep_their_semantics() {
+        let snapshot = take("a", "game.exe", "首次", &[hit(0x1, 1)]);
+        assert!(snapshot.tags.is_empty());
+    }
+
+    #[test]
+    fn set_tags_replaces_and_reports_missing() {
+        let mut list = vec![snap("a", &[1])];
+        assert_eq!(set_tags(&mut list, " A ", "boss, boss ，钱").unwrap(), 2);
+        assert_eq!(list[0].tags, vec!["boss", "钱"]);
+        assert!(set_tags(&mut list, "nope", "x").is_err());
     }
 }

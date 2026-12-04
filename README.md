@@ -27,9 +27,9 @@
 
 | 文件 | 说明 |
 | --- | --- |
-| [`zero-scanner-1.7.0-setup-x64.exe`](https://github.com/highho/zero-scanner/releases/latest) | 安装版：**不需要管理员权限**，装进用户目录，带桌面 / 开始菜单快捷方式与卸载项 |
+| [`zero-scanner-1.8.0-setup-x64.exe`](https://github.com/highho/zero-scanner/releases/latest) | 安装版：**不需要管理员权限**，装进用户目录，带桌面 / 开始菜单快捷方式与卸载项 |
 | [`zero-scanner.exe`](https://github.com/highho/zero-scanner/releases/latest) | 便携版，单文件，双击即用 |
-| [`zero-scanner-v1.7.0-windows.zip`](https://github.com/highho/zero-scanner/releases/latest) | 同一份 exe + 说明文档与界面截图 |
+| [`zero-scanner-v1.8.0-windows.zip`](https://github.com/highho/zero-scanner/releases/latest) | 同一份 exe + 说明文档与界面截图 |
 
 - **三种拿法，一个二进制**：便携版直接跑；zip 解压即用；安装版会装到 `%LOCALAPPDATA%\Programs\Zero`，写开始菜单和桌面快捷方式，卸载时**保留你的 `zero-workspace.json`**（地址列表、补丁记录都在里面）。
 - **会自己更新**：装好之后，程序启动时自己检查新版本，一键下载替换、重启生效（走 `gh-proxy.com` 镜像，见 [自动更新](#自动更新)）。
@@ -179,6 +179,7 @@ zero-scanner.exe --update-apply-from <文件>     # 走一遍替换并重启（�
 | 扫描预设 | 常用的类型与条件存成一套（含只扫热区、只看可写），扫描页右栏一键套用；预设只描述「怎么搜」，不会覆盖你刚输入的数值 |
 | 扫描对比 | 存一份当前候选做快照，下次扫描后一键对比，直接给出「N 个仍在 / N 个消失 / N 个新出现」并逐条列出地址。身份只按地址判定，不比类型——否则「类型变宽」会被误报成一走一来 |
 | 排查记录 | 点「开始记录」后，连接进程、每一次扫描、往列表里加地址、打补丁都按顺序记下来。存下来的记录能照着重走一遍，也能导出成 Markdown 贴给别人。AI 通过 MCP 录的同一份文件，人和 AI 共用一套格式 |
+| 历史检索 | 命中记录、排查记录、扫描快照都能打标签，并在各自页面的搜索框里按名字 / 标签 / 指令或步骤文本 / 地址检索。断点命中原本只活在内存里，现在可存成记录，进程退了也能翻 |
 | 断线重连 | 每条地址记着自己落在哪个模块、模块内偏移多少。游戏更新或重开（模块基址变了）后重新连接，地址按新基址重算；模块没了或变小了的行标红并计入「N 个失效」，不会悄悄指向别的东西。进程选择器把上次用的程序排最前 |
 | 快捷键 | 沿用 CE 的肌肉记忆：F5 再次扫描、Ctrl+Z 撤销、Ctrl+F 全部锁定……F1 呼出速查 |
 
@@ -220,7 +221,7 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 - 不带 token 或 token 不对：一律 `401`。服务只监听 `127.0.0.1`，不对外。
 - 服务自持一个**独立引擎会话**（自己的进程句柄、扫描状态、补丁账本），不和 GUI 共享可变状态。
 
-### 22 个工具
+### 23 个工具
 
 | 分类 | 工具 | 能做什么 |
 | --- | --- | --- |
@@ -243,8 +244,9 @@ MCP listening on http://127.0.0.1:3780/mcp?token=9f2c1d...（32 位随机串）
 | 地址 | `zero_aliases` | 地址别名的 `list` / `set` / `remove`，别名在所有地址框与 MCP 里自动展开 |
 | 符号 | `zero_symbols` | 列模块的导出/导入，或按地址反查最近的导出符号 |
 | 扫描 | `zero_presets` | 扫描预设的 `list` / `apply` / `save` / `remove`：把常用搜法存下来一键套用 |
-| 扫描 | `zero_snapshots` | 扫描快照的 `save` / `list` / `diff` / `remove`：把这次候选存下来，下次扫描后对比谁还在、谁消失、谁新出现 |
-| 排查 | `zero_replay` | 排查记录的 `start` / `stop` / `list` / `show` / `export` / `remove`：录一段排查，之后能照着走一遍或导出成 Markdown |
+| 扫描 | `zero_snapshots` | 扫描快照的 `save` / `list` / `diff` / `tag` / `remove`：存候选、对比谁还在，`list` 可用 `search` / `tag` 检索 |
+| 排查 | `zero_replay` | 排查记录的 `start` / `stop` / `list` / `show` / `export` / `tag` / `remove`：录一段走一遍或导出 Markdown，`list` 可用 `search` / `tag` 检索 |
+| 调试 | `zero_hits` | 命中记录的 `save` / `list` / `show` / `tag` / `remove`：把断点的指令、线程、写后值与寄存器存下来，进程退了也能翻；`search` 按名字、标签、指令文本或地址检索 |
 | 环境 | `zero_data_dir` | 当前数据位置：模式、目录、是否便携、便携标记文件名；`--portable` / `zero-portable.txt` 判定 |
 
 ### 客户端配置示例
@@ -387,7 +389,7 @@ cargo build --release
 ```bash
 cp app/target/release/zero-scanner.exe dist/
 bash installer/build.sh
-# 产物：dist/zero-scanner-1.7.0-setup-x64.exe
+# 产物：dist/zero-scanner-1.8.0-setup-x64.exe
 ```
 
 安装逻辑在 [`installer/Zero.nsi`](installer/Zero.nsi)（版本号在这里改），图标是 [`installer/zero.ico`](installer/zero.ico)（与 `app/icon/zero.ico` 是同一份文件）。安装包默认装到用户目录、申请的是用户级权限，所以整个流程不用弹 UAC。
